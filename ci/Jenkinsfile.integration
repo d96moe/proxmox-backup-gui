@@ -1100,8 +1100,13 @@ for s in snaps:
                         done 2>/dev/null || echo "  (store listing failed)"
                         echo "--- END DIAGNOSTICS ---"
 
-                        echo "Running: pytest ${PYTEST_TARGET} ${PYTEST_FILTER_ARG:+-k} ${PYTEST_FILTER_ARG}${FAIL_FAST_FLAG:+ -x}"
                         cd /opt/ci/proxmox-backup-gui
+                        # The tests import backend modules, so the test venv needs the app's own
+                        # requirements (paho-mqtt, ...). The old hand-completed template had them;
+                        # a template rebuilt from the script only had pytest/playwright, and #472
+                        # failed with ModuleNotFoundError: paho (2026-11-29). Idempotent.
+                        pip install --quiet -r requirements.txt
+                        echo "Running: pytest ${PYTEST_TARGET} ${PYTEST_FILTER_ARG:+-k} ${PYTEST_FILTER_ARG}${FAIL_FAST_FLAG:+ -x}"
                         # -s (no capture) only in DEBUG mode for live job-log streaming;
                         # without DEBUG, capturing stays on so pytest renders the [ NN%]
                         # progress column (interleaved -s output otherwise disrupts it).
