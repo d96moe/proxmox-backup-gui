@@ -412,6 +412,11 @@ SVCEOF
 # interfaces with authentication enabled.
 # Remove any existing conf.d files from the template to avoid conflicts
 # (e.g. gui.conf with allow_anonymous true would override our auth settings).
+# A template rebuilt from create-gui-integration-template.sh before 2026-11-29 has no
+# mosquitto (the old 9092 had it installed by hand): install it if missing.
+if ! command -v mosquitto_passwd >/dev/null; then
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq mosquitto >/dev/null
+fi
 mkdir -p /etc/mosquitto/conf.d
 rm -f /etc/mosquitto/conf.d/*.conf
 cat > /etc/mosquitto/conf.d/ci.conf << 'MQTTEOF'
