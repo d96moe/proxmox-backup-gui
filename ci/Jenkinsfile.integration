@@ -1139,8 +1139,16 @@ EOF
                         root@${VM_IP}:/tmp/test-results/integration.log \
                         test-results/integration.log || echo "(no integration.log produced)"
                     ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
-                        "journalctl -u pve-agent --no-pager -n 200" \
+                        "journalctl -u pve-agent --no-pager --since '-3h'" \
                         > test-results/pve-agent-journal.log 2>&1 || true
+                    # GUI backend (LXC 300) + VM kernel: needed to explain mid-run 401s /
+                    # connection refused (a backend restart invalidates sessions).
+                    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
+                        "pct exec 300 -- journalctl -u proxmox-backup-gui --no-pager --since '-3h'; \
+                         echo '=== LXC 300 status'; pct status 300; pct config 300 | grep -E '^(memory|swap)'; \
+                         echo '=== VM kernel OOM / kills'; dmesg -T | grep -iE 'oom|killed process|out of memory' | tail -40; \
+                         echo '=== VM memory'; free -m" \
+                        > test-results/gui-journal.log 2>&1 || true
 
                     # ── ZERO-SKIP GATE ──────────────────────────────────────────
                     # A healthy integration run skips NOTHING. A skip here means the
@@ -1165,7 +1173,7 @@ EOF
 
             // Archive verbose job trace + agent journal so failures can be
             // diagnosed without re-running with DEBUG. Console stays clean.
-            archiveArtifacts artifacts: 'test-results/job-debug.log, test-results/pve-agent-journal.log, test-results/integration.log',
+            archiveArtifacts artifacts: 'test-results/job-debug.log, test-results/pve-agent-journal.log, test-results/gui-journal.log, test-results/integration.log',
                              allowEmptyArchive: true, fingerprint: false
 
             // Destroy VM and remove its PBS snapshots from the home datastore
