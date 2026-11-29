@@ -319,12 +319,14 @@ cp /tmp/gui-update/pbs_client.py  ${AGENT_DIR}/pbs_client.py
 cp /tmp/gui-update/pve_client.py  ${AGENT_DIR}/pve_client.py
 cp /tmp/gui-update/config.py      ${AGENT_DIR}/config.py
 
-# Agent venv pre-created in template 9092 with flask/requests/paho-mqtt.
-# Re-create only if missing (e.g. template was rebuilt without it).
+# Agent venv: re-create if missing (a template rebuilt from the script has none), and
+# always enforce paho-mqtt v2. The agent uses mqtt.CallbackAPIVersion (paho v2 since the
+# 2026 upgrade, see requirements.txt). The old pin "<2.0" crashed the agent with
+# AttributeError on a fresh template (integration #470, 2026-11-29).
 if [ ! -x ${AGENT_DIR}/venv/bin/python ]; then
     python3 -m venv ${AGENT_DIR}/venv
-    ${AGENT_DIR}/venv/bin/pip install --quiet "flask" "requests" "paho-mqtt>=1.6,<2.0"
 fi
+${AGENT_DIR}/venv/bin/pip install --quiet "flask" "requests" "paho-mqtt>=2.0.0,<3"
 
 # Read PVE and PBS credentials from the template-configured hosts.json in LXC 300.
 # The template bakes in the real PVE root password and PBS token — reuse them
