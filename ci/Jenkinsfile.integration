@@ -79,12 +79,12 @@ pipeline {
         stage('Start VM + wait') {
             steps {
                 sh '''
-                    # The template bakes in a fixed CI IP (192.168.0.250) via PVE's
+                    # The template bakes in a fixed CI IP (192.168.9.250, CI VLAN 9) via PVE's
                     # /etc/network/interfaces. cloud-init IP assignment via ipconfig0
                     # does not work reliably after PVE is installed (PVE owns the
                     # network config). disableConcurrentBuilds() ensures only one CI
                     # VM is running at a time, so the fixed IP is never in conflict.
-                    VM_IP="192.168.0.250"
+                    VM_IP="192.168.9.250"
                     echo "${VM_IP}" > vm_ip.txt
 
                     # Clear any stale known_hosts entry for this IP (each CI VM clone
@@ -107,7 +107,7 @@ pipeline {
                     echo "Fixing /etc/hosts and DNS for pve-cluster..."
                     ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} << 'FIXHOSTS'
 sed -i '/^127[.]0[.]1[.]1/d' /etc/hosts
-echo "192.168.0.250 $(hostname)" >> /etc/hosts
+echo "192.168.9.250 $(hostname)" >> /etc/hosts
 # Override systemd-resolved symlink with static DNS (rclone needs internet)
 rm -f /etc/resolv.conf
 echo "nameserver 8.8.8.8" > /etc/resolv.conf

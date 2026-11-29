@@ -12,14 +12,14 @@
 #   bash ci/dev-vm.sh destroy      # Stoppa och ta bort VM 9099
 #
 # Åtkomst till GUI under testning:
-#   ssh -L 5000:10.10.0.100:5000 root@192.168.0.250
+#   ssh -L 5000:10.10.0.100:5000 root@192.168.9.250
 #   open http://localhost:5000
 # =============================================================================
 
 set -euo pipefail
 
 PVE_HOST="192.168.0.200"
-VM_IP="192.168.0.250"
+VM_IP="192.168.9.250"
 VM_ID="9099"
 TEMPLATE_ID="9092"
 SSH_KEY="/var/lib/jenkins/.ssh/id_ed25519"
@@ -205,7 +205,7 @@ ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} true || { echo "ERROR: VM ej nåbar"
 echo "=== Fixar /etc/hosts och pve-cluster ==="
 ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} << 'FIXHOSTS'
 sed -i '/^127[.]0[.]1[.]1/d' /etc/hosts
-echo "192.168.0.250 $(hostname)" >> /etc/hosts
+echo "192.168.9.250 $(hostname)" >> /etc/hosts
 rm -f /etc/resolv.conf
 echo "nameserver 8.8.8.8" > /etc/resolv.conf
 systemctl reset-failed pve-cluster
