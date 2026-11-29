@@ -35,7 +35,7 @@ pipeline {
 
     environment {
         VM_ID       = "93${String.format('%02d', BUILD_NUMBER.toInteger() % 100)}"
-        VM_IP       = "192.168.0.251"
+        VM_IP       = "192.168.9.251"
         PVE_HOST    = "192.168.0.200"
         TEMPLATE_ID = "9001"
         SSH_KEY     = "/var/lib/jenkins/.ssh/id_ed25519"
@@ -83,7 +83,7 @@ pipeline {
                 """
                 sh """
                     ssh ${SSH_OPTS} root@${VM_IP} bash -s << 'ENDSSH'
-grep -qF "192.168.0.251 install-ci" /etc/hosts || echo "192.168.0.251 install-ci.local install-ci" >> /etc/hosts
+grep -qF "192.168.9.251 install-ci" /etc/hosts || echo "192.168.9.251 install-ci.local install-ci" >> /etc/hosts
 systemctl reset-failed pve-cluster 2>/dev/null || true
 systemctl restart pve-cluster
 sleep 5
