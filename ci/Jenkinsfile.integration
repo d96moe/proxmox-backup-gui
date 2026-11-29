@@ -508,7 +508,9 @@ DEPLOY_AGENT
                         # Install any new Python deps into the venv (e.g. flask-login added after template was created)
                         pct exec 300 -- /opt/proxmox-backup-gui/.venv/bin/pip install --quiet -r /opt/proxmox-backup-gui/requirements.txt
 
-                        # curl pre-installed in template 9092's LXC 300
+                        # curl in LXC 300: the old hand-completed template had it; a template
+                        # rebuilt from the script did not (integration #471, 2026-11-29). Install if missing.
+                        pct exec 300 -- sh -c 'command -v curl >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl >/dev/null; }'
                         pct exec 300 -- curl --version >/dev/null
 
                         # Wire up MQTT credentials in hosts.json so the Flask
