@@ -142,15 +142,20 @@ echo "${JENKINS_PUBKEY}" | ${SSH} "mkdir -p /root/.ssh && chmod 700 /root/.ssh &
 remote << 'REMOTE'
 set -euo pipefail
 hostnamectl set-hostname gui-ci.local
-# pve-cluster refuses to start if the node name resolves to 127.x
-grep -q " gui-ci" /etc/hosts || echo "${VM_IP} gui-ci.local gui-ci" >> /etc/hosts
+# pve-cluster refuses to start if the node name resolves to 127.x — handled by
+# /usr/local/sbin/ci-fix-hosts below (now and on every boot).
 
-# cloud-init must not rewrite /etc/hosts or resolv.conf on clones
+# cloud-init must not rewrite /etc/hosts on clones. A cloud.cfg.d override is
+# NOT enough: the user-data PVE generates sets manage_etc_hosts: true and wins,
+# and every boot wrote "127.0.1.1 <vm-name>" -> pve-cluster refused to start
+# (template-refresh #2, 2026-11-30). Drop the module itself.
 cat > /etc/cloud/cloud.cfg.d/99-ci-overrides.cfg << 'EOF'
 manage_etc_hosts: false
 manage_resolv_conf: false
 EOF
 sed -i 's/manage_etc_hosts: true/manage_etc_hosts: false/' /etc/cloud/cloud.cfg
+sed -i -E '/^[[:space:]]*-[[:space:]]*update_etc_hosts[[:space:]]*$/d' /etc/cloud/cloud.cfg
+! grep -q update_etc_hosts /etc/cloud/cloud.cfg || { echo "ERROR: update_etc_hosts still in cloud.cfg"; exit 1; }
 echo "nameserver ${NAMESERVER}" > /etc/resolv.conf
 
 # Installing PVE turns /root/.ssh/authorized_keys into a symlink into /etc/pve
@@ -159,22 +164,32 @@ echo "nameserver ${NAMESERVER}" > /etc/resolv.conf
 grep -q authorized_keys_ci /etc/ssh/sshd_config \
     || echo "AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys_ci" >> /etc/ssh/sshd_config
 
-# Belt and braces for the hosts line on every boot, before pve-cluster.
-cat > /etc/systemd/system/pve-fix-hosts.service << EOF
+# Belt and braces: on every boot, after the root fs is writable and after
+# cloud-init, replace any line for the node name with the real IP, before
+# pve-cluster starts. (DefaultDependencies=no ran it while / was still
+# read-only, so it silently did nothing — template-refresh #2.)
+cat > /usr/local/sbin/ci-fix-hosts << EOF
+#!/bin/sh
+sed -i -E '/[[:space:]]gui-ci(\.local)?([[:space:]]|\$)/d' /etc/hosts
+echo '${VM_IP} gui-ci.local gui-ci' >> /etc/hosts
+EOF
+chmod 755 /usr/local/sbin/ci-fix-hosts
+cat > /etc/systemd/system/pve-fix-hosts.service << 'EOF'
 [Unit]
-Description=Ensure hostname resolves to a real IP for pve-cluster
+Description=Ensure the node name resolves to the real IP for pve-cluster
+After=local-fs.target cloud-init.service
 Before=pve-cluster.service
-DefaultDependencies=no
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c "grep -q ' gui-ci' /etc/hosts || echo '${VM_IP} gui-ci.local gui-ci' >> /etc/hosts"
+ExecStart=/usr/local/sbin/ci-fix-hosts
 RemainAfterExit=yes
 
 [Install]
 WantedBy=multi-user.target
 EOF
 systemctl enable pve-fix-hosts.service
+/usr/local/sbin/ci-fix-hosts
 REMOTE
 
 # ── PVE + PBS packages ────────────────────────────────────────────────────────
@@ -226,7 +241,9 @@ wait_ssh 36
 step "PVE services + Jenkins key"
 remote << 'REMOTE'
 set -euo pipefail
-grep -q " gui-ci" /etc/hosts || echo "${VM_IP} gui-ci.local gui-ci" >> /etc/hosts
+# No manual hosts fix here: the boot-time unit must have done it, or the
+# template would only work while this script holds its hand.
+systemctl is-active --quiet pve-fix-hosts || { systemctl status pve-fix-hosts --no-pager; cat /etc/hosts; exit 1; }
 systemctl reset-failed pve-cluster || true
 systemctl start pve-cluster || { journalctl -u pve-cluster -n 30 --no-pager; exit 1; }
 systemctl start pvedaemon pveproxy pvestatd
@@ -421,6 +438,8 @@ for u in pve-fix-hosts ci-eth0 ci-bridge pve-cluster pvedaemon pveproxy pvestatd
     check "service ${u} active" systemctl is-active --quiet "${u}"
 done
 check "hostname resolves to ${VM_IP}"   bash -c "getent hosts gui-ci | grep -q '${VM_IP}'"
+check "no loopback line for gui-ci"     bash -c "! grep -E '^127\.' /etc/hosts | grep -q gui-ci"
+check "cloud-init hosts module removed" bash -c "! grep -q update_etc_hosts /etc/cloud/cloud.cfg"
 check "default route via ${VM_GW}"      bash -c "ip route show default | grep -q 'via ${VM_GW}'"
 check "internet (download.proxmox.com)" curl -fsS -o /dev/null --max-time 15 http://download.proxmox.com/
 check "PVE API :8006"                   curl -ks -o /dev/null --max-time 10 https://127.0.0.1:8006/

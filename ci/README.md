@@ -13,13 +13,14 @@
 
 ## Overview
 
-Three Jenkins pipelines test the GUI at different levels:
+Three Jenkins pipelines test the GUI at different levels, and a fourth keeps the integration template fresh:
 
 | Pipeline | Jenkins job | Jenkinsfile | Trigger | What it tests |
 |---|---|---|---|---|
 | Mock / fast | `proxmox-backup-gui` | `ci/Jenkinsfile` | Every push (webhook) | Playwright against mock server + MQTT unit tests, ~60s, no VM |
 | Integration | `proxmox-backup-gui-integration` | `ci/Jenkinsfile.integration` | Nightly ~23:00 + manual | Playwright against real Flask + PBS + Google Drive + MQTT unit tests, ~20 min |
 | Install story | `proxmox-backup-gui-install-test` | `ci/Jenkinsfile.install-test` | Weekly Saturday ~21:00 + manual | `setup-agent.sh`, `setup-lxc.sh`, `add-user.sh` from scratch on a fresh PVE VM, ~40 min |
+| Template refresh | `proxmox-backup-gui-template-refresh` | `ci/Jenkinsfile.template-refresh` | Weekly Sunday ~04:00 + manual | Rebuilds + verifies template 9092 with `setup-gui-ci-template.sh`, then triggers the integration job, ~35 min |
 
 **Integration test suites** (selectable via `TEST_SUITE` parameter):
 
@@ -74,7 +75,7 @@ Runs entirely inside Jenkins LXC 200. No VM, no network calls to Proxmox or Goog
 
 Spins up a fresh clone of template 9092 (PVE + LXC 300 with Flask GUI + minimal PBS) for each build.
 
-1. Clones template 9092 → fresh VM at `192.168.0.250`
+1. Clones template 9092 → fresh VM at `192.168.9.250` (CI VLAN, bridge `vmbr1`)
 2. Deploys the latest code (backend + frontend + tests) to the VM
 3. Seeds backup data: PBS backup of LXC 301, restic snapshot to Google Drive
 4. Runs `ci/tests/test_frontend.py` + `ci/tests/test_restore.py` against the real Flask backend at `http://10.10.0.100:5000`
@@ -90,13 +91,13 @@ Every build starts from a clean slate. Nothing touches the production LXC 199.
 Physical x86_64 host (PVE, 192.168.0.200)
     ├── LXC 200                — Jenkins agent (runs both pipelines)
     └── VM (clone of 9092)     — fresh each integration build
-            ├── PVE host node (192.168.0.250 / internal 10.10.0.1)
+            ├── PVE host node (192.168.9.250 / internal 10.10.0.1)
             ├── LXC 300        — Flask GUI (10.10.0.100:5000)
-            ├── LXC 301        — restore target (clone of 300, stopped)
+            ├── LXC 301        — restore target, created per build (clone of 300, own IP 10.10.0.101, onboot 0)
             └── PBS            — local datastore at /mnt/ci-pbs
 ```
 
-Template 9092 must be created once — see [Jenkins Setup](#jenkins-setup).
+Template 9092 is built by [`setup-gui-ci-template.sh`](setup-gui-ci-template.sh) and rebuilt weekly — see [Template 9092](#template-9092).
 
 ---
 
@@ -185,7 +186,7 @@ Playwright + `requests` against the real Flask backend. Cover:
 | Variable | Where | Default (this repo) | What to set |
 |---|---|---|---|
 | `PVE_HOST` | Both Jenkinsfiles | `192.168.0.200` | Your PVE host IP |
-| `VM_IP` | `Jenkinsfile.integration` env block | `192.168.0.250` | Free IP for the CI VM |
+| `VM_IP` | `Jenkinsfile.integration` env block **and** `setup-gui-ci-template.sh` | `192.168.9.250` | Free IP for the CI VM (the template bakes it in) |
 | `BACKEND_URL` | `Jenkinsfile.integration` run-tests stage | `http://10.10.0.100:5000` | Flask URL inside CI VM |
 
 ### Agent endpoint smoke-tests
@@ -203,14 +204,28 @@ In `Jenkinsfile.integration`, the DEPLOY_AGENT block writes:
 
 ### Template 9092
 
-The integration pipeline clones template 9092 for each build. Create it once by hand (or document your setup script here). The template must have:
+The integration pipeline clones template 9092 for each build. The template is built **only** by [`setup-gui-ci-template.sh`](setup-gui-ci-template.sh) — never finish or patch a template by hand. A hand-finished template once hid stale steps in the build script for months; the first scripted rebuild then took six integration runs to get green.
 
-- PVE installed
-- LXC 300 running the GUI (`/opt/proxmox-backup-gui/`)
-- LXC 301 as a stopped clone of 300 (restore target)
-- PBS datastore at `/mnt/ci-pbs`
-- rclone + restic configured with access to Google Drive CI path (`bu/gui-ci-test`)
-- SSH access from Jenkins LXC 200 as root
+Build it from a vanilla PVE host (run as root on the host):
+
+```bash
+bash ci/setup-gui-ci-template.sh        # env overrides: TEMPLATE_ID STAGE_ID VM_IP VM_GW BRIDGE VM_STORAGE JENKINS_LXC_ID
+```
+
+Normally the `proxmox-backup-gui-template-refresh` job (`ci/Jenkinsfile.template-refresh`, Sunday ~04:00) runs it. When the refresh succeeds it triggers the integration job, so a new template is proven by the full suite straight away.
+
+How it builds:
+
+1. Downloads the current Debian 12 cloud image and creates **staging VM 9093** on the CI bridge.
+2. Installs PVE + PBS (no-subscription), `full-upgrade`, Mosquitto, curl, git, Python, then reboots into the PVE kernel.
+3. Sets up `ci-eth0`/`ci-bridge` units (static uplink, internal `vmbr0` 10.10.0.1/24 with NAT), storage `ci-local`, PBS datastore `ci-pbs` and user `gui-test@pbs`.
+4. Clones the repo to `/opt/ci/proxmox-backup-gui`, creates LXC 300 with the whole `backend/` + `frontend/` trees and `hosts.json`, and builds the `/opt/ci-venv` test venv (pytest, Playwright Chromium, backend requirements).
+5. **Reboots and verifies** the clone boot path: every service, route, internet + NAT, the PVE/PBS APIs, storage/datastore/user, LXC 300 autostart and the GUI answering, venv imports, and a Chromium launch. Any failed check fails the build.
+6. Only then does it seal 9093, replace 9092 with a full clone of it, and delete 9093. A failed build leaves 9092 untouched; 9093 is stopped and kept for inspection.
+
+Per-build state (LXC 301, rclone/restic, the agent, the CI admin user, the PBS password from `gui-ci-pbs-password`) is set up by `Jenkinsfile.integration`, not baked into the template.
+
+Both jobs take the Jenkins lock `ci-vm-gui`, because staging VM 9093 and the integration clones use the same IP.
 
 ### Job configuration
 
@@ -221,6 +236,7 @@ Set the **Script Path** in each Jenkins job:
 | `proxmox-backup-gui` | `ci/Jenkinsfile` |
 | `proxmox-backup-gui-integration` | `ci/Jenkinsfile.integration` |
 | `proxmox-backup-gui-install-test` | `ci/Jenkinsfile.install-test` |
+| `proxmox-backup-gui-template-refresh` | `ci/Jenkinsfile.template-refresh` (branch `*/main`, no parameters) |
 
 ### Template 9001
 
