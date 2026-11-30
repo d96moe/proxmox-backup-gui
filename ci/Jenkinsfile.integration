@@ -180,8 +180,12 @@ pct stop 300 2>/dev/null || true
 # Remove LXC 301 if it already exists in the template (baked in from a previous run)
 pct stop 301 2>/dev/null || true
 pct destroy 301 --purge 1 2>/dev/null || true
-# Clone LXC 300 → LXC 301 as restore test target (stays stopped, never conflicts)
+# Clone LXC 300 → LXC 301 as restore test target. The clone inherits 300's IP
+# (10.10.0.100) and onboot flag; the cloud-restore tests restore AND start 301, so
+# without a separate IP the GUI's address was answered by 301 (no CI admin user →
+# 401 mid-test, later connection refused). Integration #475, 2026-11-29.
 pct clone 300 301 --full 1
+pct set 301 --net0 name=eth0,bridge=vmbr0,ip=10.10.0.101/24,gw=10.10.0.1 --onboot 0
 pct start 300
 sleep 5
 
