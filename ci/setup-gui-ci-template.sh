@@ -92,7 +92,9 @@ destroy_vm() {
 
 step "Creating staging VM ${STAGE_ID}"
 destroy_vm "${STAGE_ID}"
+# cpuunits 50 (default 100; HA + the Windows daily driver have 200): CI yields the CPU under contention (2026-11-30).
 qm create "${STAGE_ID}" \
+    --cpuunits 50 \
     --name "${VM_NAME}-stage" \
     --cores "${VM_CORES}" --memory "${VM_MEMORY}" --cpu cputype=host \
     --net0 "virtio,bridge=${BRIDGE}" \
