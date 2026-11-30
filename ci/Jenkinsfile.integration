@@ -28,6 +28,8 @@ pipeline {
     }
 
     options {
+        // Shared with Jenkinsfile.template-refresh: both bring up a VM at 192.168.9.250.
+        lock('ci-vm-gui')
         timeout(time: 75, unit: 'MINUTES')
         disableConcurrentBuilds()
         buildDiscarder(logRotator(numToKeepStr: '10'))

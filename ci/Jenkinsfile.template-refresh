@@ -1,0 +1,52 @@
+// =============================================================================
+// Jenkinsfile.template-refresh — weekly rebuild of the gui-ci template (VM 9092)
+//
+// Runs ci/setup-gui-ci-template.sh on the PVE host. The script builds and
+// verifies into staging VM 9093 and only replaces 9092 once every check has
+// passed, so a failed refresh leaves the previous template in place.
+//
+// Afterwards it triggers proxmox-backup-gui-integration so the new template is
+// proven by the real suite right away, not at the next nightly run.
+// =============================================================================
+
+pipeline {
+    agent any
+
+    options {
+        // Same lock as the integration job: both use 192.168.9.250.
+        lock('ci-vm-gui')
+        disableConcurrentBuilds()
+        timestamps()
+        timeout(time: 60, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+    }
+
+    triggers {
+        cron('H 4 * * 0')  // Sunday ~04:xx — after the x86 template refresh (H 3), long before the nightly integration (H 23)
+    }
+
+    environment {
+        PVE_HOST = '192.168.0.200'
+        SSH_OPTS = '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 -i /var/lib/jenkins/.ssh/id_ed25519'
+    }
+
+    stages {
+        stage('Build + verify gui-ci template (9093 → 9092)') {
+            steps {
+                sh '''
+                    scp ${SSH_OPTS} ci/setup-gui-ci-template.sh root@${PVE_HOST}:/root/setup-gui-ci-template.sh
+                    ssh ${SSH_OPTS} root@${PVE_HOST} 'bash /root/setup-gui-ci-template.sh'
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            build job: 'proxmox-backup-gui-integration', wait: false
+        }
+        failure {
+            echo 'gui-ci template refresh FAILED — template 9092 is unchanged (the failed build is left in staging VM 9093 for inspection; the next run removes it).'
+        }
+    }
+}
