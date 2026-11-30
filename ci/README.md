@@ -65,7 +65,7 @@ Post-always: destroys the cloned VM.
 
 ### Fast pipeline
 
-Runs entirely inside Jenkins LXC 200. No VM, no network calls to Proxmox or Google Drive.
+Runs entirely inside the Jenkins container. No VM, no network calls to Proxmox or Google Drive.
 
 1. Checks out the branch
 2. Installs Python deps + Playwright Chromium
@@ -75,7 +75,7 @@ Runs entirely inside Jenkins LXC 200. No VM, no network calls to Proxmox or Goog
 
 Spins up a fresh clone of template 9092 (PVE + LXC 300 with Flask GUI + minimal PBS) for each build.
 
-1. Clones template 9092 → fresh VM at `192.168.9.250` (CI VLAN, bridge `vmbr1`)
+1. Clones template 9092 → fresh VM at `VM_IP`
 2. Deploys the latest code (backend + frontend + tests) to the VM
 3. Seeds backup data: PBS backup of LXC 301, restic snapshot to Google Drive
 4. Runs `ci/tests/test_frontend.py` + `ci/tests/test_restore.py` against the real Flask backend at `http://10.10.0.100:5000`
@@ -88,10 +88,10 @@ Every build starts from a clean slate. Nothing touches the production LXC 199.
 ## Test Infrastructure
 
 ```
-Physical x86_64 host (PVE, 192.168.0.200)
-    ├── LXC 200                — Jenkins agent (runs both pipelines)
+Physical x86_64 host (PVE)
+    ├── the Jenkins container                — Jenkins agent (runs both pipelines)
     └── VM (clone of 9092)     — fresh each integration build
-            ├── PVE host node (192.168.9.250 / internal 10.10.0.1)
+            ├── PVE host node (VM_IP / internal 10.10.0.1)
             ├── LXC 300        — Flask GUI (10.10.0.100:5000)
             ├── LXC 301        — restore target, created per build (clone of 300, own IP 10.10.0.101, onboot 0)
             └── PBS            — local datastore at /mnt/ci-pbs
@@ -176,17 +176,17 @@ Playwright + `requests` against the real Flask backend. Cover:
 
 ### Prerequisites
 
-- Jenkins running in LXC 200 on the PVE host
+- Jenkins running (in this setup as a container on the PVE host)
 - Jenkins Pipeline plugin installed
 - Template VM 9092 created (see below)
-- SSH key pair in LXC 200 at `/var/lib/jenkins/.ssh/id_ed25519`, public key on PVE host's `authorized_keys`
+- SSH key pair in the Jenkins container at `/var/lib/jenkins/.ssh/id_ed25519`, public key on PVE host's `authorized_keys`
 
 **Adapt IPs to your network:**
 
 | Variable | Where | Default (this repo) | What to set |
 |---|---|---|---|
-| `PVE_HOST` | Both Jenkinsfiles | `192.168.0.200` | Your PVE host IP |
-| `VM_IP` | `Jenkinsfile.integration` env block **and** `setup-gui-ci-template.sh` | `192.168.9.250` | Free IP for the CI VM (the template bakes it in) |
+| `PVE_HOST` | Both Jenkinsfiles | (your IP) | Your PVE host IP |
+| `VM_IP` | `Jenkinsfile.integration` env block **and** `setup-gui-ci-template.sh` | (your free IP) | Free IP for the CI VM (the template bakes it in) |
 | `BACKEND_URL` | `Jenkinsfile.integration` run-tests stage | `http://10.10.0.100:5000` | Flask URL inside CI VM |
 
 ### Agent endpoint smoke-tests
@@ -244,7 +244,7 @@ The install-story pipeline clones template 9001 for each build. It must have:
 
 - Proxmox VE installed (Debian Bookworm base)
 - No GUI pre-installed (the pipeline installs everything from scratch)
-- SSH access from Jenkins LXC 200 as root
+- SSH access from the Jenkins container as root
 - A working PVE cluster stack (`pve-cluster`, `pveproxy`, etc.)
 
 The pipeline handles everything else: NAT setup, LXC template download, and all installation steps.
@@ -259,7 +259,7 @@ The pipeline handles everything else: NAT setup, LXC template download, and all 
 | PBS GUI test user password | `gui-ci-pbs-password` | Jenkins secret text — injected as `$PBS_CI_PASSWORD` at runtime, used to configure `pbs-local` storage on the CI VM |
 | rclone OAuth token (`rclone.conf`) | — | Relayed at runtime from prod PVE host (`cat /root/.config/rclone/rclone.conf` → CI VM via SSH pipe) — never stored in Jenkins or git |
 | rclone + restic binaries | — | Relayed at runtime from prod PVE host (same SSH pipe approach) — keeps CI VM on the same binary version as prod |
-| SSH private key | — | LXC 200 at `/var/lib/jenkins/.ssh/id_ed25519` — never in git |
+| SSH private key | — | the Jenkins container at `/var/lib/jenkins/.ssh/id_ed25519` — never in git |
 | PBS + PVE host credentials | — | Baked into `hosts.json` on template 9092 LXC 300 — restic password and restic repo overwritten by pipeline at runtime |
 
 ### Adding the Jenkins credentials
@@ -271,9 +271,9 @@ In **Jenkins → Manage Jenkins → Credentials → (global)**:
 
 No other secrets need to be registered — everything else is relayed from the prod PVE host or baked into template 9092.
 
-### Jenkins LXC 200 resources
+### Jenkins container resources
 
-The Playwright tests are CPU and memory intensive. LXC 200 must have at least:
+The Playwright tests are CPU and memory intensive. the Jenkins container must have at least:
 
 - **6 cores**
 - **6 GB RAM**
