@@ -80,6 +80,7 @@ pipeline {
 
         stage('Start VM + wait') {
             steps {
+                withCredentials([file(credentialsId: 'ci-rclone-conf', variable: 'CI_RCLONE_CONF')]) {
                 sh '''
                     # The template bakes in a fixed CI IP (192.168.9.250, CI VLAN 9) via PVE's
                     # /etc/network/interfaces. cloud-init IP assignment via ipconfig0
@@ -154,14 +155,14 @@ FIXHOSTS
                     # ---------------------------------------------------------------
                     # STEP_B: rclone.conf, binaries, SSH key, LXC 301, hosts.json
                     # ---------------------------------------------------------------
-                    # Relay rclone.conf + binaries from prod PVE through Jenkins to CI VM.
-                    # This keeps credentials fresh (no hardcoding in Jenkinsfile) and
-                    # works even if the user rotates Google Drive tokens.
-                    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} \
-                        "cat /root/.config/rclone/rclone.conf" | \
+                    # CI-only rclone.conf (separate CI Google account) from the Jenkins
+                    # credential 'ci-rclone-conf'. Written to the CI VM via ssh stdin only
+                    # (never argv, never echoed); no production secret is copied.
+                    # This script is single-quoted, so Groovy never interpolates it.
                     ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
-                        "mkdir -p /root/.config/rclone && cat > /root/.config/rclone/rclone.conf"
-                    echo "rclone.conf deployed to CI VM PVE host"
+                        "mkdir -p /root/.config/rclone && umask 077 && cat > /root/.config/rclone/rclone.conf" \
+                        < "${CI_RCLONE_CONF}"
+                    echo "CI rclone.conf deployed to CI VM PVE host"
 
                     # Relay rclone + restic binaries from prod PVE to CI VM.
                     # Template 9092 may not have them; always relay for a consistent version.
@@ -275,6 +276,7 @@ echo "STEP_B: done"
 STEP_B
                     echo "LXC 301 created, rclone/restic installed, SSH key authorised"
                 '''
+                }
             }
         }
 

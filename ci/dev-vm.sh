@@ -27,14 +27,22 @@ SSH_OPTS="-o StrictHostKeyChecking=no -o BatchMode=yes"
 BRANCH="${BRANCH:-feature/delete-backup}"
 
 # ── Credentials ───────────────────────────────────────────────────────────────
-# RESTIC_PASSWORD: läs från prod-PVE precis som Jenkins gör
-RESTIC_PASSWORD="$(ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} \
-    "cat /etc/resticprofile/restic-password 2>/dev/null || \
-     cat /root/.restic-password 2>/dev/null || true")"
+# RESTIC_PASSWORD: CI-only lösenord (gui-ci-restic-password). Läses ALDRIG från
+# prod-PVE — måste komma från miljön.
+RESTIC_PASSWORD="${RESTIC_PASSWORD:-}"
 if [ -z "${RESTIC_PASSWORD}" ]; then
-    echo "ERROR: Kan inte läsa RESTIC_PASSWORD från ${PVE_HOST}"
-    echo "Sätt: export RESTIC_PASSWORD=<lösenord>"
-    exit 1
+    echo "ERROR: RESTIC_PASSWORD saknas."
+    echo "Sätt: export RESTIC_PASSWORD=<gui-ci restic password from Bitwarden/Jenkins>"
+    exit 2
+fi
+
+# CI_RCLONE_CONF: sökväg till en lokal CI-rclone.conf (separat CI-Google-konto,
+# samma innehåll som Jenkins-credentialen ci-rclone-conf). Aldrig prod.
+CI_RCLONE_CONF="${CI_RCLONE_CONF:-}"
+if [ -z "${CI_RCLONE_CONF}" ] || [ ! -s "${CI_RCLONE_CONF}" ]; then
+    echo "ERROR: CI_RCLONE_CONF saknas eller pekar inte på en icke-tom fil."
+    echo "Sätt: export CI_RCLONE_CONF=<sökväg till CI rclone.conf>"
+    exit 2
 fi
 
 # PBS CI-lösenord — hämta från Jenkins credentials store eller env
@@ -238,12 +246,11 @@ ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
      --auth-id gui-test@pbs"
 echo "PBS storage klar"
 
-# ── rclone.conf + binaries ────────────────────────────────────────────────────
-echo "=== Deployer rclone.conf + binaries ==="
-ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} \
-    "cat /root/.config/rclone/rclone.conf" | \
-    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
-    "mkdir -p /root/.config/rclone && cat > /root/.config/rclone/rclone.conf"
+# ── CI rclone.conf + binärer ────────────────────────────────────────────────────
+echo "=== Deployer CI rclone.conf + binärer ==="
+ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
+    "mkdir -p /root/.config/rclone && umask 077 && cat > /root/.config/rclone/rclone.conf" \
+    < "${CI_RCLONE_CONF}"
 ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} "cat /usr/bin/rclone" | \
     ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
     "cat > /usr/local/bin/rclone && chmod +x /usr/local/bin/rclone"

@@ -257,7 +257,7 @@ The pipeline handles everything else: NAT setup, LXC template download, and all 
 |---|---|---|
 | restic repository password | `gui-ci-restic-password` | Jenkins secret text — injected as `$RESTIC_PASSWORD` at runtime, written into `hosts.json` on the CI VM by the pipeline |
 | PBS GUI test user password | `gui-ci-pbs-password` | Jenkins secret text — injected as `$PBS_CI_PASSWORD` at runtime, used to configure `pbs-local` storage on the CI VM |
-| rclone OAuth token (`rclone.conf`) | — | Relayed at runtime from prod PVE host (`cat /root/.config/rclone/rclone.conf` → CI VM via SSH pipe) — never stored in Jenkins or git |
+| rclone remote (`rclone.conf`, remote `gdrive`) | `ci-rclone-conf` | Jenkins secret file for a separate CI Google account — written to the CI VM over SSH stdin (`umask 077`), never echoed. No production secret is copied into CI VMs |
 | rclone + restic binaries | — | Relayed at runtime from prod PVE host (same SSH pipe approach) — keeps CI VM on the same binary version as prod |
 | SSH private key | — | the Jenkins container at `/var/lib/jenkins/.ssh/id_ed25519` — never in git |
 | PBS + PVE host credentials | — | Baked into `hosts.json` on template 9092 LXC 300 — restic password and restic repo overwritten by pipeline at runtime |
@@ -268,8 +268,11 @@ In **Jenkins → Manage Jenkins → Credentials → (global)**:
 
 1. **`gui-ci-restic-password`** — Kind: Secret text, value: restic password for `rclone:gdrive:bu/gui-ci-test`
 2. **`gui-ci-pbs-password`** — Kind: Secret text, value: password for `gui-test@pbs` on the CI PBS instance
+3. **`ci-rclone-conf`** — Kind: Secret file, an rclone.conf with a remote named `gdrive` for the CI Google account
 
-No other secrets need to be registered — everything else is relayed from the prod PVE host or baked into template 9092.
+No other secrets need to be registered. No production secret is copied into CI VMs; everything else is baked into template 9092.
+
+`ci/dev-vm.sh` (manual dev VM) needs the same CI-only secrets exported: `RESTIC_PASSWORD` (the gui-ci restic password) and `CI_RCLONE_CONF` (path to a local CI rclone.conf). It exits with code 2 if either is missing.
 
 ### Jenkins container resources
 
