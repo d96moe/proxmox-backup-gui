@@ -6,7 +6,7 @@
 // =============================================================================
 
 pipeline {
-    agent any
+    agent { label 'untrusted' }
 
     parameters {
         string(name: 'BRANCH', defaultValue: 'main',
