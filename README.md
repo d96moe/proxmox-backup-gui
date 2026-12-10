@@ -308,6 +308,8 @@ These are **browser-facing** HTTP endpoints served by Flask. Read endpoints retu
 
 See [ci/README.md](ci/README.md) for the full CI setup — two Jenkins pipelines (fast mock tests on every push, nightly integration tests against a real Proxmox VM).
 
+The integration VM template (9092) is rebuilt weekly from a vanilla Debian 12 image by a Jenkins job that publishes through a least-privilege PVE API token (no root SSH to the hypervisor); PVE, PBS, rclone and restic are baked into it. The site-specific IPs it needs come from Jenkins global environment variables (including `CI_GUI_VM_IP`), see [ci/README.md](ci/README.md#template-9092).
+
 ## Restic conflict avoidance
 
 The GUI uses `rclone lsjson locks/` to check if a restic backup is in progress before making restic calls. Locks older than 8 hours are treated as stale (from crashed backups) and ignored.

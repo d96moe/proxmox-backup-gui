@@ -164,14 +164,6 @@ FIXHOSTS
                         < "${CI_RCLONE_CONF}"
                     echo "CI rclone.conf deployed to CI VM PVE host"
 
-                    # Relay rclone + restic binaries from prod PVE to CI VM.
-                    # Template 9092 may not have them; always relay for a consistent version.
-                    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} "cat /usr/bin/rclone" | \
-                        ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} "cat > /usr/local/bin/rclone && chmod +x /usr/local/bin/rclone"
-                    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} "cat /usr/bin/restic" | \
-                        ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} "cat > /usr/local/bin/restic && chmod +x /usr/local/bin/restic"
-                    echo "rclone + restic deployed to CI VM PVE host"
-
                     # Write password to VM so quoted STEP_B heredoc can read it
                     ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
                         "printf '%s' '${RESTIC_PASSWORD}' > /tmp/.restic_pw && chmod 600 /tmp/.restic_pw"

@@ -1,146 +1,77 @@
 #!/bin/bash
 # =============================================================================
-# setup-gui-ci-template.sh — builds the gui-ci VM template (default ID 9092)
-# used by ci/Jenkinsfile.integration.
+# provision-gui-ci.sh — provisions the booted staging VM of the gui-ci template
+# (9092) used by ci/Jenkinsfile.integration.
 #
-# This script is the ONLY supported way to build the template. Everything the
-# integration job needs must be installed here — never by hand on a template.
-# (The previous template was finished by hand, which hid stale steps in this
-# script for months; 2026-11-29.) It is rebuilt weekly by
-# ci/Jenkinsfile.template-refresh so a broken step shows up within a week.
-#
-# What the template contains:
-#   - Proxmox VE + Proxmox Backup Server (no-subscription), Debian 12 cloud image
-#   - eth0 on the CI VLAN (bridge vmbr1, 192.168.9.250) — static, set up by ci-eth0.service
-#   - internal bridge vmbr0 10.10.0.1/24 with NAT, for the GUI container
+# Runs ON THE JENKINS CONTROLLER as the `--verify-cmd` of publish-template.sh
+# (see ci/Jenkinsfile.template-refresh). By then the staging VM has booted from
+# the vanilla Debian 12 cloud image (ci/build-gui-ci-image.sh) with cloud-init
+# giving it a static IP and the controller's SSH key. This script then does,
+# over SSH, everything the integration job needs — never install anything by
+# hand on a template (a hand-finished template once hid stale steps for months):
+#   - Proxmox VE + Proxmox Backup Server (no-subscription), rclone + restic
+#   - eth0 static (ci-eth0.service); internal bridge vmbr0 10.10.0.1/24 with NAT
 #   - directory storage ci-local, PBS datastore ci-pbs, PBS user gui-test@pbs
 #   - Mosquitto (MQTT broker for the agent)
-#   - LXC 300 (10.10.0.100): proxmox-backup-gui from the repo's main branch, enabled
+#   - LXC 300 (10.10.0.100): proxmox-backup-gui from the repo's main branch
 #   - /opt/ci/proxmox-backup-gui (git checkout) and /opt/ci-venv (pytest + Playwright)
+# then reboots and verifies the clone boot path, and seals the VM (cloud-init
+# clean, machine-id). It does NOT power off: publish-template.sh shuts the VM
+# down and swaps it into place only when this script exits 0.
 #
-# Build flow (a failed build never touches the live template):
-#   1. build + verify into STAGE_ID (default 9093)
-#   2. only when every check passes: replace TEMPLATE_ID with a full clone of STAGE_ID
-#
-# Run on the PVE host as root:  bash setup-gui-ci-template.sh
-# Overrides (env): TEMPLATE_ID, STAGE_ID, VM_STORAGE, JENKINS_LXC_ID, VM_IP, VM_GW, BRIDGE
+# Env (required): VM_IP  address of the staging VM
+#                 VM_GW  its default gateway
+# Env (optional): NAMESERVER (8.8.8.8), SSH_KEY (/var/lib/jenkins/.ssh/id_ed25519;
+#                 the public key is ${SSH_KEY}.pub)
 # =============================================================================
 
 set -euo pipefail
 
-# ── Configuration ─────────────────────────────────────────────────────────────
-TEMPLATE_ID="${TEMPLATE_ID:-9092}"
-STAGE_ID="${STAGE_ID:-9093}"
-VM_NAME="gui-integration-ci"
-VM_CORES=2
-VM_MEMORY=3072           # MB — PVE + PBS + the GUI LXC
-VM_DISK="16G"
-VM_STORAGE="${VM_STORAGE:-local-lvm}"
-BRIDGE="${BRIDGE:-vmbr1}"              # CI VLAN bridge
-VM_IP="${VM_IP:-192.168.9.250}"        # must match VM_IP in Jenkinsfile.integration
-VM_GW="${VM_GW:-192.168.9.1}"
-NAMESERVER="8.8.8.8"
-JENKINS_LXC_ID="${JENKINS_LXC_ID:-200}"
-CLOUD_IMAGE_URL="https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
-CLOUD_IMAGE_PATH="/var/lib/vz/template/iso/debian-12-genericcloud-amd64.qcow2"
-REPO_SSH="git@github.com:d96moe/proxmox-backup-gui.git"
+: "${VM_IP:?ERROR: VM_IP is not set (address of the staging VM)}"
+: "${VM_GW:?ERROR: VM_GW is not set (gateway of the staging VM)}"
+NAMESERVER="${NAMESERVER:-8.8.8.8}"
+SSH_KEY="${SSH_KEY:-/var/lib/jenkins/.ssh/id_ed25519}"
+# Public repo: plain https clone, no deploy key.
+REPO_URL="https://github.com/d96moe/proxmox-backup-gui.git"
 # Test-only credentials of the throwaway CI node (not used anywhere else).
 CI_ROOT_PW="ci-build-temp"
 CI_PBS_PW="gui-test-pw"
 
-[ "$(id -u)" -eq 0 ] || { echo "ERROR: run as root on the PVE host"; exit 2; }
-[ "${STAGE_ID}" != "${TEMPLATE_ID}" ] || { echo "ERROR: STAGE_ID must differ from TEMPLATE_ID"; exit 64; }
+[ -r "${SSH_KEY}" ] || { echo "ERROR: cannot read SSH key ${SSH_KEY}"; exit 2; }
+JENKINS_PUBKEY=$(cat "${SSH_KEY}.pub")
+[ -n "${JENKINS_PUBKEY}" ] || { echo "ERROR: cannot read ${SSH_KEY}.pub"; exit 2; }
 
 step() { echo; echo "=== $* ==="; }
 
-# ── Keys from the Jenkins LXC (temporary copies, removed on exit) ─────────────
-WORK=$(mktemp -d /tmp/gui-ci-template.XXXXXX)
-cleanup() {
-    local rc=$?
-    rm -rf "${WORK}"
-    # A failed build keeps staging VM for inspection, but stopped: it holds the
-    # integration job's IP while running.
-    if [ "${rc}" -ne 0 ] && qm status "${STAGE_ID}" 2>/dev/null | grep -q running; then
-        echo "Build failed (rc=${rc}) — stopping staging VM ${STAGE_ID}"
-        qm stop "${STAGE_ID}" --skiplock 1 || true
-    fi
-}
-trap cleanup EXIT
-
-step "Fetching Jenkins keys from LXC ${JENKINS_LXC_ID}"
-JENKINS_PUBKEY=$(pct exec "${JENKINS_LXC_ID}" -- cat /var/lib/jenkins/.ssh/id_ed25519.pub)
-[ -n "${JENKINS_PUBKEY}" ] || { echo "ERROR: cannot read Jenkins pubkey"; exit 1; }
-pct pull "${JENKINS_LXC_ID}" /var/lib/jenkins/.ssh/id_ed25519 "${WORK}/build_key"
-pct pull "${JENKINS_LXC_ID}" /var/lib/jenkins/.ssh/deploy_backup_gui "${WORK}/deploy_key"
-chmod 600 "${WORK}/build_key" "${WORK}/deploy_key"
-echo "${JENKINS_PUBKEY}" > "${WORK}/jenkins.pub"
-
-# ── Fresh cloud image every build (an old cached image = weeks of drift) ──────
-step "Downloading current Debian 12 cloud image"
-wget -q -O "${CLOUD_IMAGE_PATH}.new" "${CLOUD_IMAGE_URL}"
-mv -f "${CLOUD_IMAGE_PATH}.new" "${CLOUD_IMAGE_PATH}"
-
-# ── Create the staging VM ─────────────────────────────────────────────────────
-destroy_vm() {
-    local id="$1"
-    if qm status "${id}" &>/dev/null; then
-        echo "  removing VM ${id}"
-        qm stop "${id}" --skiplock 1 2>/dev/null || true
-        qm destroy "${id}" --purge 1 --skiplock 1
-    fi
-}
-
-step "Creating staging VM ${STAGE_ID}"
-destroy_vm "${STAGE_ID}"
-# cpuunits 50 (default 100; HA + the Windows daily driver have 200): CI yields the CPU under contention (2026-11-30).
-qm create "${STAGE_ID}" \
-    --cpuunits 50 \
-    --name "${VM_NAME}-stage" \
-    --cores "${VM_CORES}" --memory "${VM_MEMORY}" --cpu cputype=host \
-    --net0 "virtio,bridge=${BRIDGE}" \
-    --serial0 socket --vga serial0 \
-    --ostype l26 --agent enabled=1
-qm importdisk "${STAGE_ID}" "${CLOUD_IMAGE_PATH}" "${VM_STORAGE}" --format raw
-qm set "${STAGE_ID}" \
-    --scsihw virtio-scsi-pci \
-    --scsi0 "${VM_STORAGE}:vm-${STAGE_ID}-disk-0,discard=on" \
-    --ide2 "${VM_STORAGE}:cloudinit" \
-    --boot order=scsi0 \
-    --ipconfig0 "ip=${VM_IP}/24,gw=${VM_GW}" \
-    --nameserver "${NAMESERVER}" \
-    --ciuser root --cipassword "${CI_ROOT_PW}" \
-    --sshkeys "${WORK}/jenkins.pub"
-qm resize "${STAGE_ID}" scsi0 "${VM_DISK}"
-qm start "${STAGE_ID}"
-
-SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
--o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -i ${WORK}/build_key"
-SSH="ssh ${SSH_OPTS} root@${VM_IP}"
+SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5
+    -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -i "${SSH_KEY}")
+# shellcheck disable=SC2029  # the command string is built client-side on purpose
+ssh_vm() { ssh "${SSH_OPTS[@]}" "root@${VM_IP}" "$@"; }
 
 wait_ssh() {
-    local tries="$1"
+    local tries="$1" i
     for i in $(seq 1 "${tries}"); do
-        ${SSH} true 2>/dev/null && { echo "  SSH ready"; return 0; }
+        ssh_vm true 2>/dev/null && { echo "  SSH ready"; return 0; }
         sleep 5; echo "  waiting for SSH ${i}/${tries}..."
     done
     echo "ERROR: no SSH to ${VM_IP}"; return 1
 }
 
-# Run a remote script with the build settings exported into it.
+# Run a remote script (stdin) with the build settings exported into it.
 remote() {
-    ${SSH} "export VM_IP='${VM_IP}' VM_GW='${VM_GW}' NAMESERVER='${NAMESERVER}' \
-        CI_ROOT_PW='${CI_ROOT_PW}' CI_PBS_PW='${CI_PBS_PW}' REPO_SSH='${REPO_SSH}' \
+    ssh_vm "export VM_IP='${VM_IP}' VM_GW='${VM_GW}' NAMESERVER='${NAMESERVER}' \
+        CI_ROOT_PW='${CI_ROOT_PW}' CI_PBS_PW='${CI_PBS_PW}' REPO_URL='${REPO_URL}' \
         PUBKEY='${JENKINS_PUBKEY}'; bash -s"
 }
 
 step "Waiting for SSH on ${VM_IP}"
 wait_ssh 36
 # cloud-init runs apt itself on first boot — let it finish before we touch apt.
-${SSH} "cloud-init status --wait >/dev/null 2>&1 || true"
+ssh_vm "cloud-init status --wait >/dev/null 2>&1 || true"
 
 # ── Base OS prep ──────────────────────────────────────────────────────────────
 step "Base OS prep (hostname, cloud-init, SSH keys)"
-echo "${JENKINS_PUBKEY}" | ${SSH} "mkdir -p /root/.ssh && chmod 700 /root/.ssh && cat > /root/.ssh/authorized_keys_ci && chmod 600 /root/.ssh/authorized_keys_ci"
+echo "${JENKINS_PUBKEY}" | ssh_vm "mkdir -p /root/.ssh && chmod 700 /root/.ssh && cat > /root/.ssh/authorized_keys_ci && chmod 600 /root/.ssh/authorized_keys_ci"
 remote << 'REMOTE'
 set -euo pipefail
 hostnamectl set-hostname gui-ci.local
@@ -234,8 +165,49 @@ systemctl disable systemd-networkd-wait-online.service 2>/dev/null || true
 systemctl mask systemd-networkd-wait-online.service
 REMOTE
 
+# ── rclone + restic (current upstream releases, checksum-verified) ────────────
+step "Installing rclone + restic"
+remote << 'REMOTE'
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o DPkg::Lock::Timeout=600 install -y -qq unzip bzip2 curl ca-certificates
+W=$(mktemp -d)
+trap 'rm -rf "${W}"' EXIT
+cd "${W}"
+
+# rclone: version from version.txt ("rclone v1.xx.y"), zip checked against SHA256SUMS
+RC_VER=$(curl -fsSL https://downloads.rclone.org/version.txt | awk '{print $2}')
+[[ "${RC_VER}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ERROR: bad rclone version '${RC_VER}'"; exit 1; }
+RC_ZIP="rclone-${RC_VER}-linux-amd64.zip"
+curl -fsSL -o "${RC_ZIP}" "https://downloads.rclone.org/${RC_VER}/${RC_ZIP}"
+curl -fsSL -o rclone.SHA256SUMS "https://downloads.rclone.org/${RC_VER}/SHA256SUMS"
+RC_SUM=$(awk -v f="${RC_ZIP}" '$2 == f {print $1}' rclone.SHA256SUMS)
+[ -n "${RC_SUM}" ] || { echo "ERROR: ${RC_ZIP} not listed in rclone SHA256SUMS"; exit 1; }
+echo "${RC_SUM}  ${RC_ZIP}" | sha256sum -c -
+unzip -q -j "${RC_ZIP}" "rclone-${RC_VER}-linux-amd64/rclone" -d rc
+install -m 755 rc/rclone /usr/bin/rclone
+
+# restic: latest release tag via the github redirect, .bz2 checked against SHA256SUMS
+RS_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/restic/restic/releases/latest)
+RS_VER="${RS_URL##*/v}"
+[[ "${RS_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ERROR: bad restic version '${RS_VER}'"; exit 1; }
+RS_BZ="restic_${RS_VER}_linux_amd64.bz2"
+RS_BASE="https://github.com/restic/restic/releases/download/v${RS_VER}"
+curl -fsSL -o "${RS_BZ}" "${RS_BASE}/${RS_BZ}"
+curl -fsSL -o restic.SHA256SUMS "${RS_BASE}/SHA256SUMS"
+RS_SUM=$(awk -v f="${RS_BZ}" '$2 == f {print $1}' restic.SHA256SUMS)
+[ -n "${RS_SUM}" ] || { echo "ERROR: ${RS_BZ} not listed in restic SHA256SUMS"; exit 1; }
+echo "${RS_SUM}  ${RS_BZ}" | sha256sum -c -
+bunzip2 -c "${RS_BZ}" > restic
+install -m 755 restic /usr/bin/restic
+
+rclone version | head -1
+restic version
+REMOTE
+
+
 step "Rebooting into the PVE kernel"
-${SSH} reboot || true
+ssh_vm reboot || true
 sleep 20
 wait_ssh 36
 
@@ -320,20 +292,13 @@ TMPL=$(pveam available --section system | awk '/debian-12-standard/ {print $2}' 
 pveam download ci-local "${TMPL}"
 REMOTE
 
-# ── Repo checkout + GUI container ─────────────────────────────────────────────
-step "Cloning proxmox-backup-gui (deploy key)"
-scp ${SSH_OPTS} "${WORK}/deploy_key" "root@${VM_IP}:/root/.ssh/deploy_backup_gui"
+
+step "Cloning proxmox-backup-gui (public repo, https)"
 remote << 'REMOTE'
 set -euo pipefail
-chmod 600 /root/.ssh/deploy_backup_gui
-grep -q deploy_backup_gui /root/.ssh/config 2>/dev/null || cat >> /root/.ssh/config << 'EOF'
-Host github.com
-    IdentityFile /root/.ssh/deploy_backup_gui
-    StrictHostKeyChecking accept-new
-EOF
 mkdir -p /opt/ci
 rm -rf /opt/ci/proxmox-backup-gui
-git clone -q "${REPO_SSH}" /opt/ci/proxmox-backup-gui
+git clone -q "${REPO_URL}" /opt/ci/proxmox-backup-gui
 git -C /opt/ci/proxmox-backup-gui log -1 --oneline
 REMOTE
 
@@ -420,7 +385,7 @@ REMOTE
 
 # ── Verify — after a reboot, because that is what every clone does ───────────
 step "Reboot + verify (clone boot path)"
-${SSH} reboot || true
+ssh_vm reboot || true
 sleep 20
 wait_ssh 36
 remote << 'REMOTE'
@@ -452,6 +417,8 @@ check "PBS user gui-test@pbs"           bash -c "proxmox-backup-manager user lis
 check "LXC 300 auto-started"            wait_for 60 bash -c "pct status 300 | grep -q running"
 check "GUI answers on 10.10.0.100:5000" wait_for 90 curl -s -o /dev/null --max-time 5 http://10.10.0.100:5000/
 check "LXC 300 internet via NAT"        pct exec 300 -- curl -fsS -o /dev/null --max-time 15 http://deb.debian.org/
+check "rclone installed (/usr/bin)"        /usr/bin/rclone version
+check "restic installed (/usr/bin)"        /usr/bin/restic version
 check "no enterprise repos"             bash -c "! ls /etc/apt/sources.list.d/ | grep -q enterprise"
 check "ci-venv imports"                 /opt/ci-venv/bin/python -c "import pytest, requests, playwright, paho.mqtt, flask"
 check "Playwright chromium launches"    /opt/ci-venv/bin/python -c "
@@ -461,7 +428,7 @@ with sync_playwright() as p: p.chromium.launch().close()"
 echo "All template checks passed"
 REMOTE
 
-# ── Seal, convert, swap into place ────────────────────────────────────────────
+# ── Seal (publish-template.sh shuts the VM down afterwards) ───────────────────
 step "Sealing staging VM"
 remote << 'REMOTE'
 pct stop 300 2>/dev/null || true
@@ -470,18 +437,6 @@ truncate -s 0 /etc/machine-id
 rm -f /root/.bash_history
 sync
 REMOTE
-${SSH} poweroff || true
-for _ in $(seq 1 60); do qm status "${STAGE_ID}" | grep -q stopped && break; sleep 2; done
-qm status "${STAGE_ID}" | grep -q stopped || qm stop "${STAGE_ID}"
-qm template "${STAGE_ID}"
-
-step "Replacing template ${TEMPLATE_ID} with the verified build"
-destroy_vm "${TEMPLATE_ID}"
-qm clone "${STAGE_ID}" "${TEMPLATE_ID}" --name "${VM_NAME}" --full 1
-qm template "${TEMPLATE_ID}"
-destroy_vm "${STAGE_ID}"
 
 echo
-echo "=== Template ${TEMPLATE_ID} (${VM_NAME}) built and verified ==="
-echo "  consumer : ci/Jenkinsfile.integration (TEMPLATE_ID=${TEMPLATE_ID}, VM_IP=${VM_IP})"
-echo "  rebuild  : ci/Jenkinsfile.template-refresh, or  bash ci/setup-gui-ci-template.sh  on the PVE host"
+echo "=== gui-ci staging VM provisioned and verified ==="
