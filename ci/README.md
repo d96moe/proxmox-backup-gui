@@ -53,7 +53,7 @@ The fast pipeline gives rapid feedback on every push. The integration pipeline v
 
 Tests the full fresh-install story weekly (Saturday ~21:00) and on demand. No template setup required beyond template 9001 (Debian Bookworm + Proxmox VE, no GUI pre-installed).
 
-1. Clones template 9001 to a fresh VM
+1. Clones template 9001 to the fixed VM 9150 via `pve-api` (a guarded leftover VM is removed first)
 2. Starts the VM, waits for SSH, sets up pve-cluster and NAT (vmbr0 → uplink masquerade so LXC containers can reach the internet)
 3. Copies the current repo checkout to the VM
 4. Runs `setup-agent.sh` with `MQTT_HOST=127.0.0.1`; verifies the `pve-agent` systemd unit starts cleanly — active, no crash-restarts, reaches its StatePoller main loop, and logs no Python traceback (the agent is pure MQTT — there is no HTTP endpoint to probe)
@@ -75,7 +75,7 @@ Runs entirely inside the Jenkins container. No VM, no network calls to Proxmox o
 
 Spins up a fresh clone of template 9092 (PVE + LXC 300 with Flask GUI + minimal PBS) for each build.
 
-1. Clones template 9092 → fresh VM at `VM_IP`
+1. Clones template 9092 → fixed VM 9170 via `pve-api`, started at the fixed `CI_GUI_VM_IP`
 2. Deploys the latest code (backend + frontend + tests) to the VM
 3. Seeds backup data: PBS backup of LXC 301, restic snapshot to Google Drive
 4. Runs `ci/tests/test_frontend.py` + `ci/tests/test_restore.py` against the real Flask backend at `http://10.10.0.100:5000`
@@ -179,15 +179,24 @@ Playwright + `requests` against the real Flask backend. Cover:
 - Jenkins running (in this setup as a container on the PVE host)
 - Jenkins Pipeline plugin installed
 - Template VM 9092 created (see below)
-- SSH key pair in the Jenkins container at `/var/lib/jenkins/.ssh/id_ed25519`, public key on PVE host's `authorized_keys`
+- SSH key pair in the Jenkins container at `/var/lib/jenkins/.ssh/id_ed25519`, public key baked into the CI templates (the jobs SSH only into the nested CI VMs, never to the PVE host)
+- The PVE API token as Jenkins file credential `pve-ci-token`, the PVE root CA at `/etc/ssl/pve-ci/pve-root-ca.pem` on the controller, and the private CI tooling repo (`pve-api`, checked out into `tools/proxmox-ci` with credential `github-deploy-proxmox-ci`)
 
 **Adapt IPs to your network:**
 
 | Variable | Where | Default (this repo) | What to set |
 |---|---|---|---|
-| `PVE_HOST` | `Jenkinsfile.integration` | (your IP) | Your PVE host IP |
-| `VM_IP` | `Jenkinsfile.integration` env block **and** Jenkins global env `CI_GUI_VM_IP` | (your free IP) | Free IP for the CI VM (the template bakes it in) |
+| `PVE_API_URL` | Jenkins global env | (your URL) | PVE API base, `https://<host>:8006/api2/json` |
+| `PVE_NODE` | Jenkins global env | (your node) | PVE node name |
+| `CI_GUI_VM_IP` | Jenkins global env | (your free IP) | Fixed IP of the integration CI VM (the template bakes it in) |
+| `CI_X86_TEMPLATE_IP` | Jenkins global env | (your free IP) | Fixed IP of the install-test CI VM |
 | `BACKEND_URL` | `Jenkinsfile.integration` run-tests stage | `http://10.10.0.100:5000` | Flask URL inside CI VM |
+
+### PVE access: pve-api, fixed VM ids
+
+`Jenkinsfile.integration` and `Jenkinsfile.install-test` run on the `built-in` node and never SSH to the PVE host. VM lifecycle (clone, start, stop, destroy) goes through `pve-api` (private tooling repo, checked out into `tools/proxmox-ci`) with the least-privilege token in the file credential `pve-ci-token`; TLS is verified against `/etc/ssl/pve-ci/pve-root-ca.pem`. Both jobs fail in a preflight stage if a required Jenkins global environment variable is missing. Everything else (`pct`, `pvesm`, `pvesh`, `vzdump`) runs inside the nested CI VM over SSH.
+
+The VM ids are fixed, not derived from the build number: integration **9170**, install-test **9150** (shares the lock `ci-vm-x86` with the other x86 jobs that use the same id), manual dev VM **9099**. Before cloning, a leftover VM with that id is removed — but only after `ci/pve-vm-lib.sh` verified it is not a template and carries the expected name (`gui-ci` / `install-ci`); otherwise the job fails. The `post` cleanup uses the same guard, tolerates an absent VM and never fails the build.
 
 ### Agent endpoint smoke-tests
 
@@ -258,7 +267,8 @@ The pipeline handles everything else: NAT setup, LXC template download, and all 
 | restic repository password | `gui-ci-restic-password` | Jenkins secret text — injected as `$RESTIC_PASSWORD` at runtime, written into `hosts.json` on the CI VM by the pipeline |
 | PBS GUI test user password | `gui-ci-pbs-password` | Jenkins secret text — injected as `$PBS_CI_PASSWORD` at runtime, used to configure `pbs-local` storage on the CI VM |
 | rclone remote (`rclone.conf`, remote `gdrive`) | `ci-rclone-conf` | Jenkins secret file for a separate CI Google account — written to the CI VM over SSH stdin (`umask 077`), never echoed. No production secret is copied into CI VMs |
-| rclone + restic binaries | — | Relayed at runtime from prod PVE host (same SSH pipe approach) — keeps CI VM on the same binary version as prod |
+| rclone + restic binaries | — | Shipped inside template 9092 (`/usr/bin`, installed by the template refresh) — nothing is relayed from the PVE host |
+| PVE API token | `pve-ci-token` | Jenkins secret file (`user@realm!id=<uuid>`) — bound only around the steps that call `pve-api`; never in argv or the log |
 | SSH private key | — | the Jenkins container at `/var/lib/jenkins/.ssh/id_ed25519` — never in git |
 | PBS + PVE host credentials | — | Baked into `hosts.json` on template 9092 LXC 300 — restic password and restic repo overwritten by pipeline at runtime |
 
@@ -272,7 +282,13 @@ In **Jenkins → Manage Jenkins → Credentials → (global)**:
 
 No other secrets need to be registered. No production secret is copied into CI VMs; everything else is baked into template 9092.
 
-`ci/dev-vm.sh` (manual dev VM) needs the same CI-only secrets exported: `RESTIC_PASSWORD` (the gui-ci restic password) and `CI_RCLONE_CONF` (path to a local CI rclone.conf). It exits with code 2 if either is missing.
+`ci/dev-vm.sh` (manual dev VM 9099) must run where the token file is (the Jenkins controller) and needs these exported, otherwise it exits with code 2:
+
+- `PVE_API_URL`, `PVE_NODE`, `PVE_TOKEN_FILE`, `PVE_CA`, `PVE_API_BIN` (path to `pve-api`)
+- `VM_IP` (or `CI_GUI_VM_IP`): the fixed CI VM IP — not needed for `destroy`
+- `RESTIC_PASSWORD` (the gui-ci restic password), `CI_RCLONE_CONF` (path to a local CI rclone.conf) and `PBS_CI_PASSWORD` (the gui-ci PBS password)
+
+Example: `PVE_API_URL=… PVE_NODE=… PVE_TOKEN_FILE=… PVE_CA=… PVE_API_BIN=… VM_IP=… RESTIC_PASSWORD=… CI_RCLONE_CONF=… PBS_CI_PASSWORD=… bash ci/dev-vm.sh` (modes `deploy`, `test`, `destroy`).
 
 ### Jenkins container resources
 

@@ -11,7 +11,7 @@
 // =============================================================================
 
 pipeline {
-    agent any
+    agent { label 'built-in' }   // the PVE API token credential lives on the trusted controller
 
     parameters {
         string(name: 'BRANCH', defaultValue: 'main',
@@ -28,7 +28,7 @@ pipeline {
     }
 
     options {
-        // Shared with Jenkinsfile.template-refresh: both bring up a VM at 192.168.9.250.
+        // Shared with Jenkinsfile.template-refresh: both bring up a VM at the fixed CI_GUI_VM_IP.
         lock('ci-vm-gui')
         timeout(time: 75, unit: 'MINUTES')
         disableConcurrentBuilds()
@@ -41,8 +41,15 @@ pipeline {
     }
 
     environment {
-        PVE_HOST      = '192.168.0.200'
+        // Site values (PVE_API_URL, PVE_NODE, CI_GUI_VM_IP) are Jenkins global environment
+        // variables, never literals in this public file. The PVE API token is the file
+        // credential 'pve-ci-token'; the host is only ever reached through pve-api.
+        PVE_CA        = '/etc/ssl/pve-ci/pve-root-ca.pem'
         TEMPLATE_ID   = '9092'
+        // Fixed id (not BUILD_NUMBER-derived): never overlaps other jobs or template staging
+        // ids; the lock ci-vm-gui serialises every user of it.
+        VM_ID         = '9170'
+        VM_NAME       = 'gui-ci'
         SSH_KEY       = '/var/lib/jenkins/.ssh/id_ed25519'
         SSH_OPTS      = '-o StrictHostKeyChecking=no -o BatchMode=yes'
         RESTIC_PASSWORD  = credentials('gui-ci-restic-password')
@@ -60,34 +67,50 @@ pipeline {
             }
         }
 
+        stage('Preflight + tooling') {
+            steps {
+                sh '''
+                    for v in PVE_API_URL PVE_NODE CI_GUI_VM_IP; do
+                        eval "val=\\${$v:-}"
+                        [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
+                    done
+                '''
+                // pve-api lives only in the private repo
+                dir('tools/proxmox-ci') {
+                    git url: 'git@github.com:d96moe/proxmox-ci.git', credentialsId: 'github-deploy-proxmox-ci', branch: 'main'
+                }
+            }
+        }
+
         stage('Clone VM') {
             steps {
-                script {
-                    // Use build number to get a unique VM ID (9100–9199)
-                    env.VM_ID = "91${String.format('%02d', BUILD_NUMBER.toInteger() % 100)}"
-                    // Must clone with the same name as the template's internal hostname
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    // The clone must carry the same name as the template's internal hostname
                     // (gui-ci) so cloud-init preserves it. PVE stores LXC configs under
                     // nodes/<hostname>/; if the hostname changes, pct can't find LXC 300.
-                    env.VM_NAME = "gui-ci"
+                    sh '''
+                        export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                        . ci/pve-vm-lib.sh
+                        # A VM left behind by an aborted run is removed first (guarded: not a template, expected name)
+                        ci_vm_heal "$VM_ID" "$VM_NAME"
+                        "$PVE_API_BIN" clone "$TEMPLATE_ID" "$VM_ID" --name "$VM_NAME" --full
+                        echo "Cloned template ${TEMPLATE_ID} → VM ${VM_ID}"
+                    '''
                 }
-                sh '''
-                    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} \
-                        "qm clone ${TEMPLATE_ID} ${VM_ID} --name ${VM_NAME} --full 1"
-                    echo "Cloned template ${TEMPLATE_ID} → VM ${VM_ID}"
-                '''
             }
         }
 
         stage('Start VM + wait') {
             steps {
-                withCredentials([file(credentialsId: 'ci-rclone-conf', variable: 'CI_RCLONE_CONF')]) {
+                withCredentials([file(credentialsId: 'ci-rclone-conf', variable: 'CI_RCLONE_CONF'),
+                                 file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
                 sh '''
-                    # The template bakes in a fixed CI IP (192.168.9.250, CI VLAN 9) via PVE's
+                    # The template bakes in the fixed CI IP (CI_GUI_VM_IP) via PVE's
                     # /etc/network/interfaces. cloud-init IP assignment via ipconfig0
                     # does not work reliably after PVE is installed (PVE owns the
                     # network config). disableConcurrentBuilds() ensures only one CI
                     # VM is running at a time, so the fixed IP is never in conflict.
-                    VM_IP="192.168.9.250"
+                    VM_IP="$CI_GUI_VM_IP"
                     echo "${VM_IP}" > vm_ip.txt
 
                     # Clear any stale known_hosts entry for this IP (each CI VM clone
@@ -95,7 +118,8 @@ pipeline {
                     # StrictHostKeyChecking=no to still reject key-based auth)
                     ssh-keygen -f "/var/lib/jenkins/.ssh/known_hosts" -R "${VM_IP}" 2>/dev/null || true
 
-                    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} "qm start ${VM_ID}"
+                    export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                    "$PVE_API_BIN" start "$VM_ID"
 
                     echo "VM IP: ${VM_IP} — waiting for SSH (max 150s)..."
                     for i in $(seq 1 30); do
@@ -108,9 +132,9 @@ pipeline {
                     # pve-cluster (pmxcfs) refuses to start on a loopback address,
                     # so we append a non-loopback entry before restarting it.
                     echo "Fixing /etc/hosts and DNS for pve-cluster..."
-                    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} << 'FIXHOSTS'
+                    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} bash -s -- "${VM_IP}" << 'FIXHOSTS'
 sed -i '/^127[.]0[.]1[.]1/d' /etc/hosts
-echo "192.168.9.250 $(hostname)" >> /etc/hosts
+echo "$1 $(hostname)" >> /etc/hosts
 # Override systemd-resolved symlink with static DNS (rclone needs internet)
 rm -f /etc/resolv.conf
 echo "nameserver 8.8.8.8" > /etc/resolv.conf
@@ -1176,34 +1200,21 @@ EOF
             archiveArtifacts artifacts: 'test-results/job-debug.log, test-results/pve-agent-journal.log, test-results/gui-journal.log, test-results/integration.log',
                              allowEmptyArchive: true, fingerprint: false
 
-            // Destroy VM and remove its PBS snapshots from the home datastore
-            sh '''
-                echo "Destroying VM ${VM_ID}..."
-                ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} \
-                    "qm stop ${VM_ID} 2>/dev/null; qm destroy ${VM_ID} --purge 1" \
-                    || echo "WARNING: VM cleanup failed — destroy manually: qm destroy ${VM_ID} --purge 1"
-
-                echo "Cleaning up PBS snapshots for vm/${VM_ID} from home datastore..."
-                ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} "
-                    PBS_PASS=\$(python3 -c \"import json; print(json.load(open('/etc/pve-agent/config.json'))['pbs_password'])\")
-                    TOKEN_RESP=\$(curl -sk -X POST 'https://localhost:8007/api2/json/access/ticket' \\
-                        -d 'username=backup@pbs' --data-urlencode \"password=\$PBS_PASS\")
-                    TICKET=\$(echo \"\$TOKEN_RESP\" | python3 -c 'import sys,json; print(json.load(sys.stdin)[\"data\"][\"ticket\"])')
-                    CSRF=\$(echo \"\$TOKEN_RESP\" | python3 -c 'import sys,json; print(json.load(sys.stdin)[\"data\"][\"CSRFPreventionToken\"])')
-                    SNAPS=\$(curl -sk -b \"PBSAuthCookie=\$TICKET\" \\
-                        \"https://localhost:8007/api2/json/admin/datastore/local-store/snapshots?backup-type=vm&backup-id=${VM_ID}\" \\
-                        | python3 -c 'import sys,json; [print(s[\"backup-time\"]) for s in json.load(sys.stdin).get(\"data\",[])]')
-                    for TS in \$SNAPS; do
-                        curl -sk -X DELETE \\
-                            -b \"PBSAuthCookie=\$TICKET\" \\
-                            -H \"CSRFPreventionToken: \$CSRF\" \\
-                            \"https://localhost:8007/api2/json/admin/datastore/local-store/snapshots?backup-type=vm&backup-id=${VM_ID}&backup-time=\$TS\" >/dev/null
-                        echo \"  Deleted PBS snapshot vm/${VM_ID}/\$TS\"
-                    done
-                " || echo "WARNING: PBS snapshot cleanup failed for vm/${VM_ID}"
-
-                rm -f vm_ip.txt
-            '''
+            // Destroy the VM through pve-api (guarded: only if it still carries the expected name and
+            // is no template; an absent VM is fine; never fails the build). Skipped when the
+            // tooling was never checked out (early failure -> no VM was cloned either).
+            withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                sh '''
+                    export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                    if [ -x "$PVE_API_BIN" ] && [ -f ci/pve-vm-lib.sh ]; then
+                        . ci/pve-vm-lib.sh
+                        ci_vm_cleanup "$VM_ID" "$VM_NAME" || echo "WARNING: cleanup of VM $VM_ID failed"
+                    else
+                        echo "pve-api tooling not present — nothing to clean up"
+                    fi
+                    rm -f vm_ip.txt
+                '''
+            }
             cleanWs()
         }
         success { echo "Integration tests passed" }

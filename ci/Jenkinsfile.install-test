@@ -15,7 +15,7 @@
 // =============================================================================
 
 pipeline {
-    agent any
+    agent { label 'built-in' }   // the PVE API token credential lives on the trusted controller
 
     options {
         // Whole run incl. post{} cleanup: the VM uses a fixed IP, so releasing the lock before
@@ -37,9 +37,14 @@ pipeline {
     }
 
     environment {
-        VM_ID       = "93${String.format('%02d', BUILD_NUMBER.toInteger() % 100)}"
-        VM_IP       = "192.168.9.251"
-        PVE_HOST    = "192.168.0.200"
+        // Site values (PVE_API_URL, PVE_NODE, CI_X86_TEMPLATE_IP) are Jenkins global environment
+        // variables, never literals in this public file. The PVE API token is the file credential
+        // 'pve-ci-token'; the host is only ever reached through pve-api.
+        PVE_CA      = '/etc/ssl/pve-ci/pve-root-ca.pem'
+        // Fixed id, shared on purpose with the other x86 jobs: the lock ci-vm-x86 serialises them.
+        VM_ID       = "9150"
+        VM_NAME     = "install-ci"
+        VM_IP       = "${env.CI_X86_TEMPLATE_IP}"
         TEMPLATE_ID = "9001"
         SSH_KEY     = "/var/lib/jenkins/.ssh/id_ed25519"
         SSH_OPTS    = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -i /var/lib/jenkins/.ssh/id_ed25519"
@@ -57,22 +62,47 @@ pipeline {
             }
         }
 
+        stage('Preflight + tooling') {
+            steps {
+                sh '''
+                    for v in PVE_API_URL PVE_NODE CI_X86_TEMPLATE_IP; do
+                        eval "val=\${$v:-}"
+                        [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
+                    done
+                '''
+                // pve-api lives only in the private repo
+                dir('tools/proxmox-ci') {
+                    git url: 'git@github.com:d96moe/proxmox-ci.git', credentialsId: 'github-deploy-proxmox-ci', branch: 'main'
+                }
+            }
+        }
+
         stage('Run') {
             stages {
 
         stage('Clone VM') {
             steps {
                 echo "Cloning template ${TEMPLATE_ID} -> VM ${VM_ID}"
-                sh """
-                    ssh ${SSH_OPTS} root@${PVE_HOST} \
-                        "qm clone ${TEMPLATE_ID} ${VM_ID} --name install-ci --full 1"
-                """
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    sh '''
+                        export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                        . ci/pve-vm-lib.sh
+                        # A VM left behind by an aborted run is removed first (guarded: not a template, expected name)
+                        ci_vm_heal "$VM_ID" "$VM_NAME"
+                        "$PVE_API_BIN" clone "$TEMPLATE_ID" "$VM_ID" --name "$VM_NAME" --full
+                    '''
+                }
             }
         }
 
         stage('Start VM + wait for SSH') {
             steps {
-                sh "ssh ${SSH_OPTS} root@${PVE_HOST} 'qm start ${VM_ID}'"
+                withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                    sh '''
+                        export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                        "$PVE_API_BIN" start "$VM_ID"
+                    '''
+                }
                 echo "Waiting for SSH at ${VM_IP} (max 150s)..."
                 sh """
                     for i in \$(seq 1 30); do
@@ -85,7 +115,7 @@ pipeline {
                 """
                 sh """
                     ssh ${SSH_OPTS} root@${VM_IP} bash -s << 'ENDSSH'
-grep -qF "192.168.9.251 install-ci" /etc/hosts || echo "192.168.9.251 install-ci.local install-ci" >> /etc/hosts
+grep -qF "${VM_IP} install-ci" /etc/hosts || echo "${VM_IP} install-ci.local install-ci" >> /etc/hosts
 systemctl reset-failed pve-cluster 2>/dev/null || true
 systemctl restart pve-cluster
 sleep 5
@@ -112,7 +142,8 @@ ENDSSH
                 echo "Copying proxmox-backup-gui checkout to VM..."
                 sh """
                     ssh ${SSH_OPTS} root@${VM_IP} "rm -rf ${REPO_DIR} && mkdir -p ${REPO_DIR}"
-                    scp ${SSH_OPTS} -r ${WORKSPACE}/. root@${VM_IP}:${REPO_DIR}/
+                    # tools/ holds the private CI tooling checkout (pve-api): it must not land on the test VM
+                    tar -C ${WORKSPACE} --exclude=./tools -cf - . | ssh ${SSH_OPTS} root@${VM_IP} "tar -xf - -C ${REPO_DIR}"
                 """
             }
         }
@@ -257,12 +288,18 @@ ENDSSH
     post {
         always {
             echo "=== Cleanup ==="
-            sh """
-                ssh ${SSH_OPTS} root@${PVE_HOST} \
-                    "qm stop ${VM_ID} 2>/dev/null || true; sleep 5; qm destroy ${VM_ID} --purge 1" \
-                    || true
-            """
-            echo "VM ${VM_ID} destroyed"
+            // Guarded pve-api destroy (expected name, no template); an absent VM is fine; never fails the build.
+            withCredentials([file(credentialsId: 'pve-ci-token', variable: 'PVE_TOKEN_FILE')]) {
+                sh '''
+                    export PVE_API_BIN="$PWD/tools/proxmox-ci/pve-api/pve-api"
+                    if [ -x "$PVE_API_BIN" ] && [ -f ci/pve-vm-lib.sh ]; then
+                        . ci/pve-vm-lib.sh
+                        ci_vm_cleanup "$VM_ID" "$VM_NAME" || echo "WARNING: cleanup of VM $VM_ID failed"
+                    else
+                        echo "pve-api tooling not present — nothing to clean up"
+                    fi
+                '''
+            }
         }
         success {
             echo "install-test PASSED — setup-agent.sh, setup-lxc.sh, add-user.sh all verified"

@@ -2,8 +2,21 @@
 # =============================================================================
 # ci/dev-vm.sh  —  Manuell CI-VM för iterativ testning
 #
-# Kör FRÅN 192.168.0.200 (PVE-hosten), inte från Windows.
-# Använder Jenkins SSH-nyckeln (/var/lib/jenkins/.ssh/id_ed25519).
+# Kör DÄR pve-api-token-filen finns (Jenkins-controllern), inte från Windows och
+# inte på PVE-hosten. VM-livscykeln (clone/start/stop/destroy) går via det
+# minimalt behöriga PVE API-tokenet och pve-api; hosten nås aldrig via SSH.
+# VM:en nås med Jenkins SSH-nyckeln (SSH_KEY, default
+# /var/lib/jenkins/.ssh/id_ed25519).
+#
+# Miljövariabler som MÅSTE vara satta (skriptet avbryter tydligt annars):
+#   PVE_API_URL      PVE API-bas-URL (https://.../api2/json)
+#   PVE_NODE         PVE-nodens namn
+#   PVE_TOKEN_FILE   fil med API-token (user@realm!id=<uuid>)
+#   PVE_CA           CA-cert för PVE-hosten
+#   PVE_API_BIN      sökväg till pve-api (privata proxmox-ci-repot)
+#   VM_IP            CI-VM:ens fasta IP (= Jenkins globala CI_GUI_VM_IP; CI_GUI_VM_IP
+#                    funkar också). Krävs ej för "destroy".
+#   RESTIC_PASSWORD, CI_RCLONE_CONF, PBS_CI_PASSWORD  (se nedan)
 #
 # Usage:
 #   bash ci/dev-vm.sh              # Full setup + seed (15-20 min)
@@ -12,19 +25,39 @@
 #   bash ci/dev-vm.sh destroy      # Stoppa och ta bort VM 9099
 #
 # Åtkomst till GUI under testning:
-#   ssh -L 5000:10.10.0.100:5000 root@192.168.9.250
+#   ssh -L 5000:10.10.0.100:5000 root@<VM_IP>
 #   open http://localhost:5000
 # =============================================================================
 
 set -euo pipefail
 
-PVE_HOST="192.168.0.200"
-VM_IP="192.168.9.250"
 VM_ID="9099"
+VM_NAME="gui-ci"
 TEMPLATE_ID="9092"
-SSH_KEY="/var/lib/jenkins/.ssh/id_ed25519"
+SSH_KEY="${SSH_KEY:-/var/lib/jenkins/.ssh/id_ed25519}"
 SSH_OPTS="-o StrictHostKeyChecking=no -o BatchMode=yes"
 BRANCH="${BRANCH:-feature/delete-backup}"
+
+# ── pve-api-miljö ─────────────────────────────────────────────────────────────
+for v in PVE_API_URL PVE_NODE PVE_TOKEN_FILE PVE_CA PVE_API_BIN; do
+    if [ -z "${!v:-}" ]; then
+        echo "ERROR: miljövariabeln $v saknas (krävs: PVE_API_URL PVE_NODE PVE_TOKEN_FILE PVE_CA PVE_API_BIN)."
+        echo "Kör detta skript där token-filen finns (Jenkins-controllern)."
+        exit 2
+    fi
+done
+if [ ! -x "${PVE_API_BIN}" ]; then
+    echo "ERROR: PVE_API_BIN (${PVE_API_BIN}) är inte körbar."
+    exit 2
+fi
+export PVE_API_URL PVE_NODE PVE_TOKEN_FILE PVE_CA PVE_API_BIN
+
+# CI-VM:ens fasta IP — ingen default i den publika filen.
+VM_IP="${VM_IP:-${CI_GUI_VM_IP:-}}"
+if [ -z "${VM_IP}" ] && [ "${1:-}" != "destroy" ]; then
+    echo "ERROR: VM_IP (eller CI_GUI_VM_IP) saknas — sätt CI-VM:ens fasta IP."
+    exit 2
+fi
 
 # ── Credentials ───────────────────────────────────────────────────────────────
 # RESTIC_PASSWORD: CI-only lösenord (gui-ci-restic-password). Läses ALDRIG från
@@ -45,19 +78,12 @@ if [ -z "${CI_RCLONE_CONF}" ] || [ ! -s "${CI_RCLONE_CONF}" ]; then
     exit 2
 fi
 
-# PBS CI-lösenord — hämta från Jenkins credentials store eller env
+# PBS CI-lösenord (Jenkins-credentialen gui-ci-pbs-password) — måste komma från miljön.
 PBS_CI_PASSWORD="${PBS_CI_PASSWORD:-}"
-if [ -z "${PBS_CI_PASSWORD}" ]; then
-    # Försök läsa från Jenkins credential store via API
-    PBS_CI_PASSWORD="$(ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} \
-        "cat /var/lib/jenkins/secrets/gui-ci-pbs-password 2>/dev/null || \
-         grep -A1 'gui-ci-pbs-password' /var/lib/jenkins/credentials.xml 2>/dev/null | \
-         grep -o '<secret>[^<]*</secret>' | sed 's/<[^>]*>//g' || true" 2>/dev/null || true)"
-fi
 if [ -z "${PBS_CI_PASSWORD}" ]; then
     echo "ERROR: PBS_CI_PASSWORD inte satt."
     echo "Kör: export PBS_CI_PASSWORD=<lösenord>  och försök igen"
-    exit 1
+    exit 2
 fi
 
 # ── Repo root ─────────────────────────────────────────────────────────────────
@@ -78,8 +104,10 @@ echo "Repo root: ${REPO_ROOT}"
 # ─────────────────────────────────────────────────────────────────────────────
 if [ "${1:-}" = "destroy" ]; then
     echo "=== Tar bort dev-VM ${VM_ID} ==="
-    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} \
-        "qm stop ${VM_ID} 2>/dev/null || true; sleep 3; qm destroy ${VM_ID} --purge 1 2>/dev/null || true"
+    # shellcheck source=ci/pve-vm-lib.sh
+    . "${SCRIPT_DIR}/pve-vm-lib.sh"
+    # Guard: tas bara bort om VM:en heter ${VM_NAME} och inte är en template; saknad VM är OK.
+    ci_vm_cleanup "${VM_ID}" "${VM_NAME}"
     echo "Klar."
     exit 0
 fi
@@ -196,9 +224,12 @@ fi
 
 # ── Clone + start ─────────────────────────────────────────────────────────────
 echo "=== Klonar template ${TEMPLATE_ID} → VM ${VM_ID} ==="
-ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} \
-    "qm clone ${TEMPLATE_ID} ${VM_ID} --name gui-ci --full 1"
-ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} "qm start ${VM_ID}"
+# shellcheck source=ci/pve-vm-lib.sh
+. "${SCRIPT_DIR}/pve-vm-lib.sh"
+# Kvarglömd VM från tidigare körning tas bort först (guard: ej template, rätt namn)
+ci_vm_heal "${VM_ID}" "${VM_NAME}"
+"${PVE_API_BIN}" clone "${TEMPLATE_ID}" "${VM_ID}" --name "${VM_NAME}" --full
+"${PVE_API_BIN}" start "${VM_ID}"
 
 echo "=== Väntar på SSH vid ${VM_IP} ==="
 ssh-keygen -f "${HOME}/.ssh/known_hosts" -R "${VM_IP}" 2>/dev/null || true
@@ -211,9 +242,9 @@ ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} true || { echo "ERROR: VM ej nåbar"
 
 # ── Fix hosts + DNS + pve-cluster ─────────────────────────────────────────────
 echo "=== Fixar /etc/hosts och pve-cluster ==="
-ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} << 'FIXHOSTS'
+ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} bash -s -- "${VM_IP}" << 'FIXHOSTS'
 sed -i '/^127[.]0[.]1[.]1/d' /etc/hosts
-echo "192.168.9.250 $(hostname)" >> /etc/hosts
+echo "$1 $(hostname)" >> /etc/hosts
 rm -f /etc/resolv.conf
 echo "nameserver 8.8.8.8" > /etc/resolv.conf
 systemctl reset-failed pve-cluster
@@ -246,17 +277,12 @@ ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
      --auth-id gui-test@pbs"
 echo "PBS storage klar"
 
-# ── CI rclone.conf + binärer ────────────────────────────────────────────────────
-echo "=== Deployer CI rclone.conf + binärer ==="
+# ── CI rclone.conf ────────────────────────────────────────────────────────────
+# rclone och restic följer med template 9092 (/usr/bin) — ingen relay från prod.
+echo "=== Deployer CI rclone.conf ==="
 ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
     "mkdir -p /root/.config/rclone && umask 077 && cat > /root/.config/rclone/rclone.conf" \
     < "${CI_RCLONE_CONF}"
-ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} "cat /usr/bin/rclone" | \
-    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
-    "cat > /usr/local/bin/rclone && chmod +x /usr/local/bin/rclone"
-ssh ${SSH_OPTS} -i ${SSH_KEY} root@${PVE_HOST} "cat /usr/bin/restic" | \
-    ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
-    "cat > /usr/local/bin/restic && chmod +x /usr/local/bin/restic"
 
 # ── Skriv lösenord till /tmp/.restic_pw på VM (för quoted heredocs) ──────────
 echo "=== Skriver restic-lösenord till VM ==="
