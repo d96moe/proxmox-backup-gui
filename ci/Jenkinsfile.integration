@@ -194,8 +194,20 @@ FIXHOSTS
 
                     ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} bash << 'STEP_B'
 set -e
-# Stop LXC 300 so we can clone it and set bind mounts
-pct stop 300 2>/dev/null || true
+# Let the boot-time autostart (pve-guests, onboot=1) finish first: since the host side moved to
+# pve-api this step can run seconds after boot, and LXC 300 was started under our feet AFTER
+# `pct stop` -> "Cannot do full clones on a running container" (integration #496, 2026-12-10).
+for _ in $(seq 1 60); do
+    [ "$(systemctl show -p ActiveState --value pve-guests 2>/dev/null)" = activating ] || break
+    sleep 2
+done
+# Stop LXC 300 so we can clone it and set bind mounts — and verify it really is stopped
+for _ in $(seq 1 30); do
+    pct status 300 | grep -q 'status: stopped' && break
+    pct stop 300 2>/dev/null || true
+    sleep 2
+done
+pct status 300 | grep -q 'status: stopped' || { echo "ERROR: LXC 300 did not stop"; exit 1; }
 # Remove LXC 301 if it already exists in the template (baked in from a previous run)
 pct stop 301 2>/dev/null || true
 pct destroy 301 --purge 1 2>/dev/null || true
