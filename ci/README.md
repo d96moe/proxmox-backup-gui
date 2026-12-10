@@ -53,7 +53,7 @@ The fast pipeline gives rapid feedback on every push. The integration pipeline v
 
 Tests the full fresh-install story weekly (Saturday ~21:00) and on demand. No template setup required beyond template 9001 (Debian Bookworm + Proxmox VE, no GUI pre-installed).
 
-1. Clones template 9001 to the fixed VM 9150 via `pve-api` (a guarded leftover VM is removed first)
+1. Clones template 9001 to the fixed VM 9151 via `pve-api` (a guarded leftover VM is removed first)
 2. Starts the VM, waits for SSH, sets up pve-cluster and NAT (vmbr0 → uplink masquerade so LXC containers can reach the internet)
 3. Copies the current repo checkout to the VM
 4. Runs `setup-agent.sh` with `MQTT_HOST=127.0.0.1`; verifies the `pve-agent` systemd unit starts cleanly — active, no crash-restarts, reaches its StatePoller main loop, and logs no Python traceback (the agent is pure MQTT — there is no HTTP endpoint to probe)
@@ -196,7 +196,7 @@ Playwright + `requests` against the real Flask backend. Cover:
 
 `Jenkinsfile.integration` and `Jenkinsfile.install-test` run on the `built-in` node and never SSH to the PVE host. VM lifecycle (clone, start, stop, destroy) goes through `pve-api` (private tooling repo, checked out into `tools/proxmox-ci`) with the least-privilege token in the file credential `pve-ci-token`; TLS is verified against `/etc/ssl/pve-ci/pve-root-ca.pem`. Both jobs fail in a preflight stage if a required Jenkins global environment variable is missing. Everything else (`pct`, `pvesm`, `pvesh`, `vzdump`) runs inside the nested CI VM over SSH.
 
-The VM ids are fixed, not derived from the build number: integration **9170**, install-test **9150** (shares the lock `ci-vm-x86` with the other x86 jobs that use the same id), manual dev VM **9099**. Before cloning, a leftover VM with that id is removed — but only after `ci/pve-vm-lib.sh` verified it is not a template and carries the expected name (`gui-ci` / `install-ci`); otherwise the job fails. The `post` cleanup uses the same guard, tolerates an absent VM and never fails the build.
+The VM ids are fixed, not derived from the build number: integration **9170**, install-test **9151** (own id; serialised with the other x86 jobs by the lock `ci-vm-x86` because they share the template IP), manual dev VM **9099**. Before cloning, a leftover VM with that id is removed — but only after `ci/pve-vm-lib.sh` verified it is not a template and carries the expected name (`gui-ci` / `install-ci`); otherwise the job fails. The `post` cleanup uses the same guard, tolerates an absent VM and never fails the build.
 
 ### Agent endpoint smoke-tests
 

@@ -42,7 +42,7 @@ pipeline {
         // 'pve-ci-token'; the host is only ever reached through pve-api.
         PVE_CA      = '/etc/ssl/pve-ci/pve-root-ca.pem'
         // Fixed id, shared on purpose with the other x86 jobs: the lock ci-vm-x86 serialises them.
-        VM_ID       = "9150"
+        VM_ID       = "9151"
         VM_NAME     = "install-ci"
         VM_IP       = "${env.CI_X86_TEMPLATE_IP}"
         TEMPLATE_ID = "9001"
@@ -66,7 +66,7 @@ pipeline {
             steps {
                 sh '''
                     for v in PVE_API_URL PVE_NODE CI_X86_TEMPLATE_IP; do
-                        eval "val=\${$v:-}"
+                        eval "val=\\${$v:-}"
                         [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
                     done
                 '''
