@@ -7,3 +7,19 @@ backend/users.json
 backend/.secret_key
 .env
 *.log
+
+# Local dev / tooling (never commit)
+node_modules/
+/package.json
+/package-lock.json
+.mcp.json
+.coverage
+scratch/
+*.gif
+pytest_failures*.txt
+jenkins_*.txt
+jenkins_*.xml
+# One-off patch/debug scripts in the repo root
+/patch*.py
+/fix_*.py
+/test_*.js
