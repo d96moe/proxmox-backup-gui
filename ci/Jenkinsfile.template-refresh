@@ -54,7 +54,7 @@ pipeline {
             steps {
                 sh '''
                     for v in PVE_API_URL PVE_NODE CI_BUILDER_HOST CI_GUI_VM_IP CI_GATEWAY; do
-                        eval "val=\${$v:-}"
+                        eval "val=\\${$v:-}"
                         [ -n "$val" ] || { echo "ERROR: Jenkins global environment variable $v is not set"; exit 1; }
                     done
                 '''
