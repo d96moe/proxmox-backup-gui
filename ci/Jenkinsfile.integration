@@ -754,8 +754,17 @@ for backup_type in vm ct; do
         done
     done
 done
-RESTIC_REPOSITORY=rclone:gdrive:bu/gui-ci-test RESTIC_PASSWORD=$(cat /tmp/.restic_pw) RCLONE_CONFIG=/root/.config/rclone/rclone.conf \
-    restic backup /mnt/ci-pbs "${TAG_ARGS[@]}" --json --no-lock 2>&1 | tail -3
+# pipefail: without it `| tail` hides a failed backup and the cloud tests fail later
+# with a misleading "no snapshot" (seen with Drive 500s and a full Drive quota).
+set -o pipefail
+for attempt in 1 2; do
+    RESTIC_REPOSITORY=rclone:gdrive:bu/gui-ci-test RESTIC_PASSWORD=$(cat /tmp/.restic_pw) RCLONE_CONFIG=/root/.config/rclone/rclone.conf \
+        restic backup /mnt/ci-pbs "${TAG_ARGS[@]}" --json --no-lock 2>&1 | tail -3 && exit 0
+    echo "restic backup failed (attempt ${attempt}/2)"
+    sleep 30
+done
+echo "ERROR: seed restic backup failed twice; the cloud restore tests cannot run"
+exit 1
 RESTIC_BACKUP
                     ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \
                         "systemctl start proxmox-backup proxmox-backup-proxy"
@@ -810,8 +819,17 @@ for backup_type in vm ct; do
         done
     done
 done
-RESTIC_REPOSITORY=rclone:gdrive:bu/gui-ci-test RESTIC_PASSWORD=$(cat /tmp/.restic_pw) RCLONE_CONFIG=/root/.config/rclone/rclone.conf \
-    restic backup /mnt/ci-pbs "${TAG_ARGS[@]}" --json --no-lock 2>&1 | tail -3
+# pipefail: without it `| tail` hides a failed backup and the cloud tests fail later
+# with a misleading "no snapshot" (seen with Drive 500s and a full Drive quota).
+set -o pipefail
+for attempt in 1 2; do
+    RESTIC_REPOSITORY=rclone:gdrive:bu/gui-ci-test RESTIC_PASSWORD=$(cat /tmp/.restic_pw) RCLONE_CONFIG=/root/.config/rclone/rclone.conf \
+        restic backup /mnt/ci-pbs "${TAG_ARGS[@]}" --json --no-lock 2>&1 | tail -3 && exit 0
+    echo "restic backup failed (attempt ${attempt}/2)"
+    sleep 30
+done
+echo "ERROR: seed restic backup failed twice; the cloud restore tests cannot run"
+exit 1
 RESTIC_BACKUP_R2
                     ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} "rm -f /tmp/.restic_pw"
                     ssh ${SSH_OPTS} -i ${SSH_KEY} root@${VM_IP} \

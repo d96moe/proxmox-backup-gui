@@ -77,7 +77,7 @@ Spins up a fresh clone of template 9092 (PVE + LXC 300 with Flask GUI + minimal 
 
 1. Clones template 9092 → fixed VM 9170 via `pve-api`, started at the fixed `CI_GUI_VM_IP`
 2. Deploys the latest code (backend + frontend + tests) to the VM
-3. Seeds backup data: PBS backup of LXC 301, restic snapshot to Google Drive
+3. Seeds backup data: PBS backup of LXC 301, restic snapshot to Google Drive (each restic backup is retried once; if it still fails, the seed stage fails instead of leaving the cloud tests to fail later)
 4. Runs `ci/tests/test_frontend.py` + `ci/tests/test_restore.py` against the real Flask backend at `http://10.10.0.100:5000`
 5. Destroys the VM (always, even on failure)
 
