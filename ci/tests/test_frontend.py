@@ -1903,7 +1903,8 @@ def test_job_indicator_appears_after_closing_modal(page: Page):
 
 
 def test_job_indicator_disappears_when_job_completes(page: Page):
-    """Indicator must disappear once the background poll detects job completion."""
+    """Indicator must disappear when the agent reports the job finished, also while
+    the job modal is closed."""
     cfg.job_status = "running"
     cfg.job_logs = ["Starting backup..."]
     page.locator(".backup-btn[data-vmid='101']").first.click()
@@ -1911,20 +1912,24 @@ def test_job_indicator_disappears_when_job_completes(page: Page):
     page.click("#backup-confirm-btn")
     page.wait_for_selector("#job-modal.open", timeout=5000)
     # Wait until the replay of the running job has been delivered. The MQTT mock
-    # reads /api/job ONCE, 30 ms after the modal opened. Flipping the status before
-    # that made the test pass by luck (the replay itself then said "ok"), after it
-    # it hung: that race was the flake (#497, #500, #501).
+    # reads /api/job ONCE, 30 ms after the modal opened. The old test flipped
+    # cfg.job_status without waiting: if that won the race the replay itself said
+    # "ok" (green by luck), otherwise the job stayed "running" forever (the flake
+    # in #497, #500, #501, always the full 40 s timeout).
     page.wait_for_function(
         "() => document.getElementById('job-log').textContent.includes('Starting backup')",
         timeout=5000,
     )
     page.evaluate("closeJobModal()")
-    # Now let the job finish
+    # The job finishes: the real agent then publishes ops/<op_id>/status = "done"
+    # (pve_agent.publish_op_done). There is no HTTP poll any more; MQTT is the only
+    # completion signal, so the test has to send it the way the agent does.
     cfg.job_status = "done"
+    page.evaluate("window._mqttInject('proxmox/home/ops/mock-job-1/status', 'done')")
     page.wait_for_function(
         "() => !document.getElementById('vm-job-101') || "
         "      document.getElementById('vm-job-101').style.display === 'none'",
-        timeout=40000,
+        timeout=5000,
     )
     assert page._js_errors == []
 
