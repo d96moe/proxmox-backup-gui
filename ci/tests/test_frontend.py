@@ -1910,14 +1910,17 @@ def test_job_indicator_disappears_when_job_completes(page: Page):
     page.wait_for_selector("#backup-modal.open", timeout=5000)
     page.click("#backup-confirm-btn")
     page.wait_for_selector("#job-modal.open", timeout=5000)
+    # Wait until the replay of the running job has been delivered. The MQTT mock
+    # reads /api/job ONCE, 30 ms after the modal opened. Flipping the status before
+    # that made the test pass by luck (the replay itself then said "ok"), after it
+    # it hung: that race was the flake (#497, #500, #501).
+    page.wait_for_function(
+        "() => document.getElementById('job-log').textContent.includes('Starting backup')",
+        timeout=5000,
+    )
     page.evaluate("closeJobModal()")
     # Now let the job finish
     cfg.job_status = "done"
-    # Indicator should disappear when poll detects done. Detection is via the 2s
-    # HTTP poll, but under nightly CI load the browser event loop gets starved and
-    # even ~7 attempts (15s) flaked (#289). Match the GC-card test's 40s margin —
-    # the UI does update, it just lags under load; this absorbs it without masking
-    # a real hang.
     page.wait_for_function(
         "() => !document.getElementById('vm-job-101') || "
         "      document.getElementById('vm-job-101').style.display === 'none'",
