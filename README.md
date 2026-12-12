@@ -198,6 +198,20 @@ http://<LXC-IP>:5000
 
 Login with the credentials printed by `setup-lxc.sh`. VM cards appear as soon as the agent publishes its first scan (within ~10 seconds of the agent starting).
 
+### Optional: HTTPS via nginx
+
+`setup-lxc.sh` serves plain HTTP on port 5000. To put HTTPS in front of it, use the reverse-proxy config in [deploy/nginx-gui.conf](deploy/nginx-gui.conf). It terminates TLS on 443, redirects 80 to HTTPS, passes the WebSocket upgrade through to Flask and caches `/tiles/`:
+
+```bash
+pct enter 199
+apt install -y nginx
+# copy deploy/nginx-gui.conf to /etc/nginx/sites-available/proxmox-backup-gui
+# and put your certificate in /etc/proxmox-backup-gui/ssl.pem and ssl.key
+ln -s /etc/nginx/sites-available/proxmox-backup-gui /etc/nginx/sites-enabled/
+rm -f /etc/nginx/sites-enabled/default
+nginx -t && systemctl reload nginx
+```
+
 ### Adding more hosts
 
 For each additional PVE host, run `setup-agent.sh` on that host, then add the snippet it prints to `hosts.json` inside the GUI LXC:
