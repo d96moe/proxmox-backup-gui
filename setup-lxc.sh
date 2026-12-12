@@ -19,7 +19,7 @@ LXC_DISK="2"            # GB
 LXC_STORAGE="${LXC_STORAGE:-$(pvesm status --content rootdir 2>/dev/null | awk 'NR>1 {print $1; exit}')}"
 LXC_STORAGE="${LXC_STORAGE:-local-lvm}"
 LXC_BRIDGE="vmbr0"
-LXC_IP="${LXC_IP:-dhcp}" # e.g. "192.168.0.199/24" or "dhcp"
+LXC_IP="${LXC_IP:-dhcp}" # e.g. "192.0.2.30/24" or "dhcp"
 LXC_GW="${LXC_GW:-}"     # Gateway, only needed for static IP
 APP_PORT=5000
 

@@ -1334,12 +1334,12 @@ class TestHaMqttConfig:
 
     def test_ha_mqtt_fields_accepted(self):
         cfg = ag.AgentConfig(**self._base_cfg_kwargs(
-            mqtt_ha_host="192.168.0.196",
+            mqtt_ha_host="192.0.2.20",
             mqtt_ha_port=1883,
             mqtt_ha_user="hauser",
             mqtt_ha_password="hapw",
         ))
-        assert cfg.mqtt_ha_host == "192.168.0.196"
+        assert cfg.mqtt_ha_host == "192.0.2.20"
         assert cfg.mqtt_ha_port == 1883
         assert cfg.mqtt_ha_user == "hauser"
         assert cfg.mqtt_ha_password == "hapw"

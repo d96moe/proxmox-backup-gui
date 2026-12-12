@@ -259,10 +259,10 @@ class MockHandler(BaseHTTPRequestHandler):
                 })
             if path == f"/api/host/{host_id}/connection":
                 return self._json({
-                    "pve_url": "https://192.168.0.200:8006",
+                    "pve_url": "https://192.0.2.10:8006",
                     "pve_user": "root@pam",
                     "pve_password": "",
-                    "pbs_url": "https://192.168.0.200:8007",
+                    "pbs_url": "https://192.0.2.10:8007",
                     "pbs_user": "backup@pbs",
                     "pbs_password": "",
                     "pbs_datastore": "local-store",

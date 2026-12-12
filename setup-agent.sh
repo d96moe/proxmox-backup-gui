@@ -27,7 +27,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # ── Prompt for required values if not set via env ──────────────────────────────
 
 if [ -z "${MQTT_HOST:-}" ]; then
-    read -rp "Mosquitto broker IP (IP of your GUI LXC, e.g. 192.168.0.199): " MQTT_HOST
+    read -rp "Mosquitto broker IP (IP of your GUI LXC, e.g. 192.0.2.30): " MQTT_HOST
 fi
 
 if [ -z "${MQTT_HOSTNAME:-}" ]; then

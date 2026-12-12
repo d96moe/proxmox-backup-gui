@@ -12,10 +12,10 @@ log = logging.getLogger(__name__)
 class HostConfig:
     id: str
     label: str
-    pve_url: str = ""      # e.g. https://192.168.0.200:8006
+    pve_url: str = ""      # e.g. https://192.0.2.10:8006
     pve_user: str = ""     # e.g. root@pam
     pve_password: str = ""
-    pbs_url: str = ""      # e.g. https://192.168.0.200:8007
+    pbs_url: str = ""      # e.g. https://192.0.2.10:8007
     pbs_user: str = ""     # e.g. backup@pbs  or  user!tokenid for API token
     pbs_password: str = ""
     pbs_datastore: str = "" # e.g. local-store
