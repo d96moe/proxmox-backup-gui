@@ -58,7 +58,7 @@ Cloud backup, cloud restore, and ☁ sync are skipped gracefully if `restic_repo
 The GUI is **MQTT-driven**: the browser never polls the backend for VM/snapshot data. A lightweight agent (`pve_agent.py`) on each PVE host publishes retained MQTT messages to a Mosquitto broker co-located in LXC 199. Flask proxies those messages to the browser over a WebSocket at `/mqtt-ws` — the browser connects to Flask only on one port, never to Mosquitto directly. Full data appears in < 200 ms on page load; live updates arrive as agents publish. There is no REST polling path for VM/snapshot data.
 
 ```
-PVE host (home, 192.168.0.200)
+PVE host (home)
   └── pve_agent.py  ──MQTT──► Mosquitto :1883 ◄──── pve_agent.py (Pi5 / cabin)
                                    │
                                LXC 199
@@ -187,7 +187,7 @@ Creates LXC 199 with Debian 12, installs Mosquitto + Flask, creates an initial a
 Override defaults with env vars:
 
 ```bash
-LXC_ID=200 LXC_IP=192.168.0.51/24 LXC_GW=192.168.0.1 bash setup-lxc.sh
+LXC_ID=200 LXC_IP=<lxc-ip>/24 LXC_GW=<gateway-ip> bash setup-lxc.sh
 ```
 
 ### Step 4 — Open the GUI
@@ -267,10 +267,10 @@ The `id` field **must match** `mqtt_hostname` in the agent's `config.json` on ea
 
 ```json
 {
-  "pve_url":          "https://192.168.0.200:8006",
+  "pve_url":          "https://<pve-host>:8006",
   "pve_user":         "root@pam",
   "pve_password":     "your-pve-password",
-  "pbs_url":          "https://192.168.0.200:8007",
+  "pbs_url":          "https://<pbs-host>:8007",
   "pbs_user":         "backup@pbs",
   "pbs_password":     "your-pbs-password",
   "pbs_datastore":    "local-store",
@@ -279,13 +279,13 @@ The `id` field **must match** `mqtt_hostname` in the agent's `config.json` on ea
   "restic_repo":      "rclone:gdrive:bu/proxmox_home",
   "restic_password":  "your-restic-password",
   "restic_env":       { "RCLONE_CONFIG": "/root/.config/rclone/rclone.conf" },
-  "mqtt_host":        "192.168.0.50",
+  "mqtt_host":        "<gui-lxc-ip>",
   "mqtt_port":        1883,
   "mqtt_hostname":    "home",
   "agent_token":      "your-token",
   "verify_ssl":       false,
 
-  "mqtt_ha_host":     "192.168.0.10",
+  "mqtt_ha_host":     "<ha-mqtt-broker-ip>",
   "mqtt_ha_port":     1883,
   "mqtt_ha_user":     "ha-user",
   "mqtt_ha_password": "your-ha-mqtt-password"
