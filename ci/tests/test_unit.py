@@ -2370,6 +2370,58 @@ class TestBuildVmListRow:
         )
         assert r["status"] == "ok"
 
+    # ── in_scope (popup groups out-of-scope guests away from real problems) ──
+
+    def test_in_scope_defaults_true(self):
+        assert self._call()["in_scope"] is True
+
+    def test_in_scope_false_passed_through_with_status_kept(self):
+        # Out of scope never hides the facts: status/counts still describe the
+        # old backups, the popup just renders the row as history.
+        r = self._fn("9010", {"name": "vm-9010"}, [], {5000: {"id": "a"}}, 30.0, 10_000.0,
+                     in_scope=False)
+        assert r["in_scope"] is False
+        assert r["status"] == "none"
+        assert r["restic_count"] == 1
+
+    def test_in_scope_present_in_backup_running_rows(self):
+        r = self._fn("100", {}, [], {}, 30.0, 10_000.0,
+                     pbs_backup_running="vzdump", in_scope=False)
+        assert r["in_scope"] is False
+
+
+class TestExcludedVmids:
+    """pve_agent._excluded_vmids — one exclusion set shared by the host summary
+    (all_protected) and the vm_list rows (in_scope)."""
+
+    @pytest.fixture(autouse=True)
+    def _import(self):
+        import pve_agent as _pa
+        self._fn = _pa._excluded_vmids
+
+    def test_include_mode_everything_unlisted_is_excluded(self):
+        # Includes cloud-only vmids (guest deleted, restic history remains).
+        got = self._fn({"100", "101", "9010", "555"}, {"mode": "include", "vmids": [100, 101]}, [])
+        assert got == {"9010", "555"}
+
+    def test_exclude_mode_only_listed(self):
+        got = self._fn({"100", "9010"}, {"mode": "exclude", "vmids": [9010]}, [])
+        assert got == {"9010"}
+
+    def test_exclude_from_protection_added(self):
+        got = self._fn({"100", "101"}, {"mode": "exclude", "vmids": []}, [101])
+        assert got == {"101"}
+
+    def test_empty_selection_excludes_nothing(self):
+        # PVE fetch failed → default selection → everything stays in scope
+        # (never hide a guest because we couldn't read the job).
+        assert self._fn({"100"}, {"mode": "exclude", "vmids": []}, []) == set()
+
+    def test_does_not_mutate_input(self):
+        vmids = {"100", "101"}
+        self._fn(vmids, {"mode": "include", "vmids": [100]}, [])
+        assert vmids == {"100", "101"}
+
 
 class TestIsPbsBackupRunning:
     """Tests for pve_agent._is_pbs_backup_running — decides whether a

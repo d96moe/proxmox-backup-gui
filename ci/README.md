@@ -124,6 +124,7 @@ Pure Python unit tests (no VM, no network). Run in both the fast pipeline and as
 - `test_mqtt_manager.py` — the Flask global MQTT client: `_on_message` cache mirror (empty payload clears a topic, `/log` topics append), `clean_session=False`, reconnect-before-publish in `publish_cmd`.
 - `test_pve_agent.py` — agent command routing for `cmd/settings` / `cmd/connection` (write-applies-and-acks, per-key error → `_ack_error`, scan publishes a **redacted** `connection` topic).
 - `test_unit.py::TestDeleteCloudStep4` — delete/cloud forgets **every** restic snapshot covering the `(vmid, pbs_time)`, and errors loudly when an explicit `restic_id` is missing.
+- `test_unit.py::TestExcludedVmids` / `TestBuildVmListRow` — the one exclusion rule shared by `summary.all_protected` and the `vm_list` rows' `in_scope` flag (include/exclude mode, `exclude_from_protection`, cloud-only vmids, an unreadable job keeps everything in scope).
 
 `test_mqtt.py` covers the MQTT agent logic:
 

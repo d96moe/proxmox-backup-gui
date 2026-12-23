@@ -1085,6 +1085,7 @@ def _build_vm_list_row(
     schedule_threshold_h: float | None,
     now: float | None = None,
     pbs_backup_running: str | None = None,
+    in_scope: bool = True,
 ) -> dict:
     """Pure function: build one vm_list row (HA "all backups" popup) for a
     single VM/LXC. raw_snaps/vm_restic are the same per-vmid PBS-groups /
@@ -1101,6 +1102,11 @@ def _build_vm_list_row(
                           (see pbs_backup_running_reason: "vzdump" or "restic")
                           — not a real failure, so callers should render this
                           like a running job, not red.
+
+    in_scope: False when the guest deliberately needs no backup (not selected
+    by the vzdump job, or in exclude_from_protection — see _excluded_vmids).
+    status is still computed so the popup can show old backups as history,
+    but an out-of-scope row is never a problem.
     """
     if now is None:
         now = time.time()
@@ -1119,6 +1125,7 @@ def _build_vm_list_row(
             "restic_age_h":    None,
             "status":          "backup_running",
             "backup_running_reason": pbs_backup_running,
+            "in_scope":        in_scope,
         }
 
     pbs_times = [s.get("backup_time") for s in raw_snaps if s.get("backup_time")]
@@ -1170,7 +1177,27 @@ def _build_vm_list_row(
         "restic_age_h":    _age_h(restic_last_ts),
         "status":          status,
         "backup_running_reason": None,
+        "in_scope":        in_scope,
     }
+
+
+def _excluded_vmids(
+    all_vmids: set,
+    vm_selection: dict,
+    exclude_from_protection: list,
+) -> set:
+    """Pure function: the vmids (as str) that deliberately need no backup —
+    not selected by the vzdump job, or listed in exclude_from_protection.
+    Shared by the host summary (all_protected) and the vm_list rows
+    (in_scope), so the shield and the popup can never disagree."""
+    vm_sel_mode  = vm_selection.get("mode", "exclude")
+    vm_sel_vmids = set(str(v) for v in vm_selection.get("vmids", []))
+    if vm_sel_mode == "include":
+        excluded = set(all_vmids) - vm_sel_vmids
+    else:
+        excluded = set(vm_sel_vmids)
+    excluded |= set(str(v) for v in (exclude_from_protection or []))
+    return excluded
 
 
 def _compute_host_summary(
@@ -1183,13 +1210,7 @@ def _compute_host_summary(
     now: float,
 ) -> dict:
     """Pure function: compute host-level summary fields for MQTT publication."""
-    vm_sel_mode  = vm_selection.get("mode", "exclude")
-    vm_sel_vmids = set(str(v) for v in vm_selection.get("vmids", []))
-    if vm_sel_mode == "include":
-        excluded = all_vmids - vm_sel_vmids
-    else:
-        excluded = vm_sel_vmids
-    excluded |= set(str(v) for v in (exclude_from_protection or []))
+    excluded = _excluded_vmids(all_vmids, vm_selection, exclude_from_protection)
 
     unprotected = [
         v for v in all_vmids
@@ -1488,6 +1509,9 @@ class StatePoller:
 
         vm_list_rows: list = []
         scan_now = time.time()
+        # Same exclusion set as the host summary below, so a row is out of
+        # scope exactly when the shield ignores it.
+        out_of_scope = _excluded_vmids(all_vmids, vm_selection, self._cfg.exclude_from_protection)
 
         for vmid in all_vmids:
             vid_int = int(vmid) if vmid.isdigit() else vmid
@@ -1514,6 +1538,7 @@ class StatePoller:
             vm_list_rows.append(_build_vm_list_row(
                 vmid, meta, raw_snaps, vm_restic, schedule_threshold_h, scan_now,
                 pbs_backup_running=pbs_backup_running,
+                in_scope=vmid not in out_of_scope,
             ))
 
             annotated  = []

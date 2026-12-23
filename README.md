@@ -88,6 +88,7 @@ Each agent publishes under `proxmox/<mqtt_hostname>/`. The GUI subscribes to `pr
 | `ops/<op_id>/log` | no | live op log lines; `__done__` terminator |
 | `storage` | yes | `{local_used, local_total, cloud_used, cloud_total, cloud_quota_used, dedup_factor}` |
 | `summary` | yes | `{vm_count, protected_vm_count, unprotected_count, all_protected, last_pbs_backup_iso, last_pbs_backup_age_h, restic_snapshot_count, last_restic_backup_iso, last_restic_backup_age_h}` — host-level protection summary; also forwarded to HA MQTT if configured |
+| `vm_list` | yes | `{jobs: [{vmid, name, type, pbs_count, pbs_last_iso, pbs_age_h, pbs_size_gb, restic_count, restic_last_iso, restic_age_h, status, backup_running_reason, in_scope}]}` — one row per VM/LXC for a dashboard "all backups" list. `status` is `ok` / `stale` / `none` / `unknown` / `backup_running`. `in_scope` is `false` for guests that deliberately need no backup (not selected by the vzdump job, or in `exclude_from_protection`), using the same rule as `summary.all_protected`, so a dashboard can show them apart from real problems. Also forwarded to HA MQTT (sensor state = row count, rows in the `jobs` attribute) |
 | `info` | yes | `{pbs: "4.1.4", pve: "9.0.0", restic: "0.18.0"}` — version strings |
 | `schedules` | yes | `{pbs_jobs, pbs_running, restic_next, restic_running, pbs_retention, restic_retention}` |
 | `settings` | yes | `{retention, pbs_schedule, restic_schedule, vm_selection, pbs_prune}` — current host settings |
@@ -294,7 +295,7 @@ The `id` field **must match** `mqtt_hostname` in the agent's `config.json` on ea
 
 > `mqtt_hostname` must match the `id` in `hosts.json`. The agent logs the effective hostname at startup — check `journalctl -u pve-agent` if the GUI shows "Connecting…".
 
-The `mqtt_ha_*` fields are optional. When `mqtt_ha_host` is set, the agent publishes `summary` and `storage` topics to a second MQTT broker (e.g. Home Assistant's built-in broker) with MQTT Discovery prefixes, making host sensors appear automatically in Home Assistant.
+The `mqtt_ha_*` fields are optional. When `mqtt_ha_host` is set, the agent publishes `summary`, `storage` and `vm_list` topics to a second MQTT broker (e.g. Home Assistant's built-in broker) with MQTT Discovery prefixes, making host sensors appear automatically in Home Assistant.
 
 ## API Endpoints
 
